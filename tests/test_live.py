@@ -1,7 +1,10 @@
+import contextlib
+import io
 import json
 import os
 import time
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 from helpers import Sandbox, Transcript
 
@@ -296,3 +299,60 @@ class Live(Sandbox):
         (self.projects / "-w" / "s1" / "subagents" / "agent-a.meta.json").write_text("{nope", encoding="utf-8")
         self.w.scan(self.now)
         self.assertEqual(len(self.rec()["subagents"]), 1)
+
+    def test_plugin_subagent_ids_stay_apart(self):
+        subs = [{"id": "toolu_01ABCDEFGH1", "type": "Explore", "label": "one"},
+                {"id": "toolu_01ABCDEFGH2", "type": "Explore", "label": "two"}]
+        self.reports.accept(report("s1", "working", subagents=subs))
+        ids = [a["id"] for a in self.rec()["subagents"]]
+        self.assertEqual(len(set(ids)), 2)
+        self.assertTrue(all(len(i) == 10 for i in ids))
+
+    def test_a_report_without_a_window_keeps_the_transcripts_known_window(self):
+        t = self.t()
+        t.prompt("go")
+        t.reply("ok", usage=t.usage(inp=5, cw=1000, cr=849_000))
+        t.write(self.projects / "-w" / "s1.jsonl")
+        self.reports.accept(report("s1", "your_turn"))            # no context in the report
+        self.w.scan(self.now)
+        r = self.rec()
+        self.assertEqual((r["source"], r["ctxWindow"], r["ctxKnown"]), ("plugin", 1_000_000, True))
+        self.assertEqual([a["kind"] for a in r["alerts"]], ["context"])
+
+    def test_ended_is_seen_even_after_the_watcher_stalls(self):
+        clock = [self.now]
+        reports = PluginReports(clock=lambda: clock[0])
+        w = Watcher(self.projects, self.alerts, reports, start=self.now - 3600)
+        t = self.t()
+        t.prompt("fix it")
+        for _ in range(3):
+            t.result(t.tool("Bash", {"command": "cargo build"}), content="error", is_error=True)
+        t.write(self.projects / "-w" / "s1.jsonl")
+        w.scan(clock[0])
+        self.assertTrue(self.alerts.for_session("s1"))
+        reports.accept(report("s1", "ended"))
+        clock[0] += 60                                           # no scan for a minute: the report is stale
+        w.scan(clock[0])
+        self.assertEqual(self.alerts.for_session("s1"), [])
+        self.assertIsNone(next((r for r in w.records(clock[0]) if r["id"] == "s1"), None))
+
+    def test_bad_lines_are_logged_once_per_kind(self):
+        path = self.projects / "-w" / "s1.jsonl"
+        path.parent.mkdir(parents=True)
+        path.write_text("not json\nnot json either\n", encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.w.scan(self.now)
+        self.assertEqual(err.getvalue().count("skipped a transcript line"), 1)
+
+    def test_a_record_that_fails_is_logged_once(self):
+        t = self.t()
+        t.prompt("go")
+        t.write(self.projects / "-w" / "s1.jsonl")
+        self.w.scan(self.now)
+        err = io.StringIO()
+        with mock.patch.object(Watcher, "_from_transcript", side_effect=RuntimeError("boom")), \
+                contextlib.redirect_stderr(err):
+            self.w.records(self.now)
+            self.w.records(self.now)
+        self.assertEqual(err.getvalue().count("skipped a session record"), 1)

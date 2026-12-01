@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import threading
 import time
 from collections import Counter
@@ -24,6 +25,11 @@ YOUR_TURN_SECONDS = 30 * 60        # "your turn" becomes idle after this long wi
 COMMAND_TOOLS = ("Bash", "PowerShell")
 OLD_STATUS = {"working": "working", "needs_ok": "working", "your_turn": "your_turn", "idle": "idle", "ended": "idle"}
 TRANSCRIPT_STATE = {"working": "working", "thinking": "working", "your_turn": "your_turn", "idle": "idle"}
+
+
+def _short_id(text):
+    """A 10-character id for the page: a hash, so ids that share a prefix (toolu_01...) stay apart."""
+    return hashlib.sha1(str(text).encode("utf-8", "replace")).hexdigest()[:10]
 
 
 class LiveFile:
@@ -109,6 +115,7 @@ class Watcher:
         self.walked = 0.0
         self.ctx_watch = {}          # session id -> alerts.ContextWatch
         self.ended = {}              # session id -> when its plugin said it ended
+        self._logged = set()         # (where, error type) already reported once
 
     # -- events and alerts --
     def emit(self, lf, rec_ts, etype, **data):
@@ -125,6 +132,15 @@ class Watcher:
             return
         self.alerts.add(lf.sid, kind, hit[0], hit[1], at=rec_ts.timestamp())
         self.emit(lf, rec_ts, "incident", kind=kind)
+
+    def _log_once(self, where, exc):
+        """Say once per kind of problem that something was skipped; the rest are skipped quietly."""
+        key = (where, type(exc).__name__)
+        if key in self._logged:
+            return
+        self._logged.add(key)
+        print(f"mallow: skipped a {where} ({type(exc).__name__}: {exc}); later ones like it are skipped quietly",
+              file=sys.stderr)
 
     # -- scanning --
     def scan(self, now=None):
@@ -204,12 +220,14 @@ class Watcher:
                     continue
                 try:
                     rec = json.loads(raw.decode("utf-8", errors="replace"))
-                except ValueError:
+                except ValueError as e:
+                    self._log_once("transcript line", e)
                     continue
                 if isinstance(rec, dict):
                     try:
                         self._process(lf, rec)
-                    except Exception:                    # one odd line must not stop the rest
+                    except Exception as e:               # one odd line must not stop the rest
+                        self._log_once("transcript record", e)
                         continue
 
     def _process(self, lf, rec):
@@ -336,7 +354,7 @@ class Watcher:
                     lf.journal["turns"] += 1
                     self.emit(lf, lf.last_ts or datetime.now(timezone.utc), "turn_end", secs=max(0, int(end - begin)))
                 lf.last_status = st
-        for sid, rep in self.reports.fresh().items():
+        for sid, rep in self.reports.recent().items():
             if rep["state"] == "ended" and rep["received"] > self.ended.get(sid, 0):
                 self.ended[sid] = rep["received"]
                 self.alerts.end_session(sid)
@@ -366,7 +384,8 @@ class Watcher:
                     continue                             # a session with two main files: keep the newer
                 try:
                     out[f.sid] = self._from_transcript(f, now)
-                except Exception:
+                except Exception as e:
+                    self._log_once("session record", e)
                     continue
         for sid, rep in fresh.items():
             if rep["state"] == "ended":
@@ -442,7 +461,7 @@ class Watcher:
                 atype = info.get("agentType") if isinstance(info.get("agentType"), str) else ""
                 desc = info.get("description") if isinstance(info.get("description"), str) else ""
                 act = sf.current_activity()
-                out.append({"id": hashlib.sha1(sf.path.encode()).hexdigest()[:10], "role": role_for(atype),
+                out.append({"id": _short_id(sf.path), "role": role_for(atype),
                             "type": atype, "label": (act or {}).get("label") or desc or "thinking"})
                 continue
             meta = None
@@ -455,14 +474,14 @@ class Watcher:
             if meta:
                 used.add(meta[3])
             act = sf.current_activity()
-            out.append({"id": hashlib.sha1(sf.path.encode()).hexdigest()[:10], "role": role_for(meta[1] if meta else ""),
+            out.append({"id": _short_id(sf.path), "role": role_for(meta[1] if meta else ""),
                         "type": meta[1] if meta else "", "label": (act or {}).get("label") or (meta[2] if meta else "thinking")})
         # agent calls still waiting on a result (older Claude Code keeps subagents in the main file)
         waiting = [tid for tid, info in focus.pending.items() if info["name"] in AGENT_TOOLS and tid not in used]
         missing = sum(1 for i in focus.pending.values() if i["name"] in AGENT_TOOLS) - len(out)
         for tid in waiting[:max(0, missing)]:
             launch = next((l for l in focus.launches if l[3] == tid), None)
-            out.append({"id": (tid or "x")[:10], "role": role_for(launch[1] if launch else ""),
+            out.append({"id": _short_id(tid or "x"), "role": role_for(launch[1] if launch else ""),
                         "type": launch[1] if launch else "", "label": launch[2] if launch else "working"})
         return out
 
@@ -488,9 +507,9 @@ class Watcher:
             "quiet": state == "needs_ok",
             "model": pretty_model(rep["model"]) if rep["model"] else r["model"],
             "ctx": rep["context"]["tokens"] or r["ctx"], "ctxWindow": rep["context"]["window"] or r["ctxWindow"],
-            "ctxKnown": bool(rep["context"]["window"]),
+            "ctxKnown": bool(rep["context"]["window"]) or bool(base and base.get("ctxKnown")),
             "cacheExpires": (lte / 1000 + ttl) if lte else r["cacheExpires"], "cacheTtl": ttl,
-            "subagents": [{"id": a["id"][:10], "role": role_for(a["type"]), "type": a["type"], "label": a["label"]}
+            "subagents": [{"id": _short_id(a["id"]), "role": role_for(a["type"]), "type": a["type"], "label": a["label"]}
                           for a in rep["subagents"]],
             "at": max(r["at"], rep["changed"]),
         })
