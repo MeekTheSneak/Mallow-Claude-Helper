@@ -4,7 +4,7 @@
 
 Mallow is a hamster who lives next to your Claude Code sessions. He runs his wheel while Claude works, and a baby hamster joins him for every subagent or parallel thread. When it's your turn, he waves. When something wastes your usage, like a cache going cold or a huge tool result, he holds up a sign until you click him and say "Got it".
 
-Under the room you get a report of your past sessions, an **Export for Claude** button that writes a short list of fixes you can paste into a project, and **Usage helpers**: reminders at the moments that matter, a few Claude Code settings that cut background requests, and an optional hook that trims oversized tool results.
+Under the room you get a report of your past sessions, an **Export for Claude** button that writes a short list of fixes you can paste into a project, and **Usage helpers**: reminders at the moments that matter, and a few Claude Code settings that cut background requests.
 
 Everything runs on your computer. Mallow reads the session files Claude Code already saves in `~/.claude/projects`. It never sends anything anywhere, and it never makes a model call, so it doesn't use any of your Claude usage.
 
@@ -22,7 +22,7 @@ Windows may ask "Do you want to run this file?" the first time, because it came 
 
 **Mac and Linux**
 
-Double-click **Open Mallow (Mac).command**, or run `python3 mallow.py` in this folder. It needs Python 3.9 or newer, with no extra packages. On a Mac, the first time, right-click the file and choose Open, since macOS blocks downloaded scripts. Mallow opens in a Chrome or Edge app window if you have one, otherwise in your browser.
+Double-click **Open Mallow (Mac).command**, or run `python3 -m mallow` in this folder. It needs Python 3.9 or newer, with no extra packages. On a Mac, the first time, right-click the file and choose Open, since macOS blocks downloaded scripts. Mallow opens in a Chrome or Edge app window if you have one, otherwise in your browser.
 
 Mallow quits by itself a few minutes after you close its window.
 
@@ -89,42 +89,28 @@ Some of the biggest savings depend on a choice only you can make, so Mallow poin
 
 ### Claude Code settings
 
-Switches that cut requests Claude Code makes in the background. Each one edits `~/.claude/settings.json` (backed up to `~/.mallow` first), remembers what was there, and puts it back exactly when you switch it off.
+Switches that cut requests Claude Code makes in the background. Each one edits `~/.claude/settings.json` (backed up to `~/.mallow/backups` first), remembers what was there, and puts it back exactly when you switch it off.
 
 - **No prompt suggestions** (recommended): turns off the grey "next message" guess, which is a small extra request after every reply.
 - **No idle goal check-ins**: only matters if you use /goal. Claude checks on background work when you next type instead of on its own.
 - **Hold messages from other sessions**: only matters if your sessions message each other. Leave it off if they coordinate on their own.
 
-### Trims
-
-A Claude Code `PreToolUse` hook (`harness.py`). It is off until you click **Turn on** in the Trims section. Turning it on adds one entry to `~/.claude/settings.json` and backs that file up to `~/.mallow` first. **Turn off** removes only Mallow's entry.
-
-What it does:
-
-- **Big files are read in parts.** When Claude reads a file over 60 KB with more than 600 lines and no line range, it reads the first 600 lines and gets a one-line note saying how to read more.
-- **Build and test logs get shortened.** When a build, test or install command (npm test, cargo build, gradlew, pytest and the like) printed a huge log at least twice in your history, and only in the projects where that happened, Claude sees the lines that mention errors plus the last 60 lines. The full log is saved in `~/.mallow/out` for two days, and Claude is told where, so it can read more without running the command again. Exit codes are kept, so failures still show as failures. Each command has its own switch.
-- **Commands whose output is the point are never touched.** cat, sed, grep, git diff, scripts and anything piped are left alone, because Claude ran them to read that output.
-
-What it never does: approve anything (your permission prompts still apply; one side effect is that a shortened command no longer matches an allow rule like `Bash(npm test:*)`, so Claude Code may ask before running it), change commands that already filter their output, touch background commands, or call a model. If anything goes wrong inside the hook, the tool call goes ahead untouched.
-
-Trims are the one helper that can backfire: if Claude needs the part that was cut, it goes back for it, and that costs more than the trim saved. The panel replays your own saved sessions and shows two numbers, the saving if Claude never needed the cut part and the cost if it always did. If the second is bigger, leave trims off. After you turn them on, the panel also shows how many trims Claude had to follow up on.
-
 ## Privacy
 
 - Mallow only listens on `127.0.0.1`, so other computers can't reach it.
-- It reads `~/.claude/projects`. It writes to `~/.mallow` (its settings, logs and saved build logs), to `~/.claude/settings.json` only when you switch a helper on, and to a desktop or Startup shortcut only when you ask for one.
+- It reads `~/.claude/projects`. It writes to `~/.mallow` (its settings, history index, logs and backups), to `~/.claude/settings.json` only when you switch a helper on, and to a desktop or Startup shortcut only when you ask for one.
 - The Export for Claude button copies text to your clipboard or saves it as a file. Nothing is uploaded.
 
 ## Folder layout
 
 ```
-mallow.py        the app: reads sessions, serves the page, manages the harness
-harness.py       the Claude Code hook
-web/             the page, artwork and fonts
+mallow/          the app (python -m mallow): reads sessions, serves the page
+mallow/web/      the page, artwork and fonts
 runtime/python/  Python 3.12 for Windows, with pywebview for the app window
-tools/           build_sprites.py, which cuts new art sheets into web/sprites
-tests/           quick checks: python -m unittest discover tests
+tools/           build_sprites.py and build_plugin_assets.py, which pack new art
+tests/           quick checks: python -m unittest discover -s tests
 plugin/          the Claude Code side-pane plugin (claude plugin test plugin)
+docs/            design spec, plans and measurements
 ```
 
 To swap in new art, put the PNG sheets and `asset-manifest.json` in a folder and run `python tools/build_sprites.py path/to/folder`.
