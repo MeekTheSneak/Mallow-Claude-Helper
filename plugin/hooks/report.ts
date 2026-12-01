@@ -107,11 +107,13 @@ export async function findApp($: EngineInterface, link: Link, now: number): Prom
     } catch { /* nothing listens there */ }
   }
   link.port = null
+  link.retryAt = now + RETRY_MS
   return null
 }
 
 /** One post. On any failure: forget the port and wait RETRY_MS before the next try. */
 export async function postReport($: EngineInterface, link: Link, body: ReportBody, now: number): Promise<boolean> {
+  if (now < link.retryAt) return false                       // backing off: no ping, no post
   try {
     const port = await findApp($, link, now)
     if (port !== null) {

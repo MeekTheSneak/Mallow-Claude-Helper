@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { appFilePaths, buildReport, isMallowPing, portFrom } from '../hooks/report'
+import { RETRY_MS, appFilePaths, buildReport, isMallowPing, newLink, portFrom, postReport } from '../hooks/report'
 import { initial, reduce } from '../hooks/state'
 import {
   EMPTY_METERS, applyTurn, applyUsage, headline, limitToasts, meterRows, meterText, paneLines, shortTime, statusText,
@@ -72,11 +72,29 @@ test('usage readings become meters', () => {
 
 test('one toast per limit window, from 90%', () => {
   const lim = (percent: number, resetsAt: string | null = R1) => [{ kind: 'five_hour', percent, resetsAt }]
-  expect(limitToasts(lim(89.9), {}, NOW)).toEqual([])
-  expect(limitToasts(lim(91), {}, NOW)).toEqual([{ kind: 'five_hour', window: R1, text: 'Mallow: your 5-hour limit is 91% used, resets in 3h 0m.' }])
-  expect(limitToasts(lim(97), { five_hour: R1 }, NOW)).toEqual([])
-  expect(limitToasts(lim(92, '2026-12-01T23:00:00Z'), { five_hour: R1 }, NOW)).toHaveLength(1)
-  expect(limitToasts([{ kind: 'seven_day', percent: 95, resetsAt: null }], {}, NOW)[0]!.text).toBe('Mallow: your weekly limit is 95% used.')
+  expect(limitToasts(lim(89.9), {}, NOW).toasts).toEqual([])
+  const first = limitToasts(lim(91), {}, NOW)
+  expect(first.toasts).toEqual([{ kind: 'five_hour', window: '2026-12-01T18:00:00.000Z', text: 'Mallow: your 5-hour limit is 91% used, resets in 3h 0m.' }])
+  expect(first.fired).toEqual({ five_hour: { key: '2026-12-01T18:00:00.000Z', armed: false } })
+  // not again at 95, nor with resetsAt jitter inside the same hour
+  const again = limitToasts(lim(95, '2026-12-01T18:00:07Z'), first.fired, NOW)
+  expect(again.toasts).toEqual([])
+  expect(again.fired).toEqual(first.fired)
+  // re-arms below 80 and fires again
+  const dropped = limitToasts(lim(70), first.fired, NOW)
+  expect(dropped.toasts).toEqual([])
+  expect(dropped.fired.five_hour).toEqual({ key: '2026-12-01T18:00:00.000Z', armed: true })
+  expect(limitToasts(lim(92), dropped.fired, NOW).toasts).toHaveLength(1)
+  // between 80 and 90 stays disarmed
+  expect(limitToasts(lim(85), first.fired, NOW).fired.five_hour!.armed).toBe(false)
+  // a new window (another hour) re-arms
+  expect(limitToasts(lim(93, '2026-12-01T23:00:00Z'), first.fired, NOW).toasts).toHaveLength(1)
+  // no reset time: once, then quiet until it drops below 80
+  const none = limitToasts([{ kind: 'seven_day', percent: 95, resetsAt: null }], {}, NOW)
+  expect(none.toasts[0]!.text).toBe('Mallow: your weekly limit is 95% used.')
+  expect(limitToasts([{ kind: 'seven_day', percent: 96, resetsAt: null }], none.fired, NOW).toasts).toEqual([])
+  const low = limitToasts([{ kind: 'seven_day', percent: 10, resetsAt: null }], none.fired, NOW)
+  expect(limitToasts([{ kind: 'seven_day', percent: 91, resetsAt: null }], low.fired, NOW).toasts).toHaveLength(1)
 })
 
 test('the report carries the protocol fields, cut to what the app keeps', () => {
@@ -124,4 +142,60 @@ test('the text-only pane', () => {
     'Helpers (1)', 'Explore · find the parser', 'Mallow app: http://127.0.0.1:47321/',
   ])
   expect(paneLines(snap({}), EMPTY_METERS, NOW, null).at(-1)).toEqual({ text: 'Mallow app: not running', dim: true })
+})
+
+// a stand-in for `$`: the app answers pings while `up`, and every call is counted
+function fakeEngine() {
+  const calls: string[] = []
+  const world = { up: true }
+  const $ = {
+    env: { get: async (name: string) => (name === 'HOME' ? '/home/t' : undefined) },
+    fs: { read: async () => '{"port": 47400}' },
+    http: {
+      fetch: async (url: string) => {
+        calls.push(url)
+        if (!world.up) throw new Error('refused')
+        const ok = (text: string) => ({ status: 200, ok: true, headers: {}, text })
+        return url.endsWith('/api/ping') ? ok('{"app":"mallow"}') : ok('{}')
+      },
+    },
+  }
+  return { $: $ as never, calls, world }
+}
+const body = buildReport({ session: 's', cwd: '', title: '', snap: initial(NOW), meters, now: NOW })
+
+test('a report goes out after a successful ping', async () => {
+  const { $, calls } = fakeEngine()
+  const link = newLink()
+  expect(await postReport($, link, body, NOW)).toBe(true)
+  expect(calls).toEqual(['http://127.0.0.1:47400/api/ping', 'http://127.0.0.1:47400/api/plugin/state'])
+  expect(link.retryAt).toBe(0)
+})
+
+test('when the app is closed Mallow backs off for 60 s, then recovers', async () => {
+  const { $, calls, world } = fakeEngine()
+  const link = newLink()
+  world.up = false
+  expect(await postReport($, link, body, NOW)).toBe(false)
+  expect(link.retryAt).toBe(NOW + RETRY_MS)
+  expect(calls.some(c => c.endsWith('/api/plugin/state'))).toBe(false)
+  const tried = calls.length
+  expect(await postReport($, link, body, NOW + RETRY_MS - 1)).toBe(false)
+  expect(calls).toHaveLength(tried)                          // within the back-off: no fetch at all
+  world.up = true
+  expect(await postReport($, link, body, NOW + RETRY_MS)).toBe(true)
+  expect(calls.at(-1)).toBe('http://127.0.0.1:47400/api/plugin/state')
+})
+
+test('a failed post also backs off', async () => {
+  const { $, calls } = fakeEngine()
+  const link = newLink()
+  const fetch = ($ as never as { http: { fetch: (u: string) => Promise<unknown> } }).http.fetch
+  ;($ as never as { http: { fetch: unknown } }).http.fetch = async (u: string) =>
+    u.endsWith('/api/plugin/state') ? { status: 500, ok: false, headers: {}, text: '' } : fetch(u)
+  expect(await postReport($, link, body, NOW)).toBe(false)
+  expect(link.retryAt).toBe(NOW + RETRY_MS)
+  const n = calls.length
+  expect(await postReport($, link, body, NOW + 1000)).toBe(false)
+  expect(calls).toHaveLength(n)
 })

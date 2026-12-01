@@ -150,15 +150,39 @@ export function meterText(s: Snapshot, m: Meters, now: number): string {
 
 export type Toast = { kind: string; window: string; text: string }
 
-/** The plan-limit toasts due now: each limit at 90% or more, once per window (its reset time). */
-export function limitToasts(limits: readonly Limit[], fired: Readonly<Record<string, string>>, now: number): Toast[] {
-  return limits
-    .filter(l => l.percent >= TOAST_AT && fired[l.kind] !== (l.resetsAt ?? 'unknown'))
-    .map(l => ({
-      kind: l.kind,
-      window: l.resetsAt ?? 'unknown',
-      text: `Mallow: your ${rateName(l.kind).toLowerCase()} is ${Math.round(l.percent)}% used${l.resetsAt ? `, ${resetText(l.resetsAt, now)}` : ''}.`,
-    }))
+/** Per limit kind: the window it last toasted for, and whether it may toast again. */
+export type Fired = Record<string, { key: string; armed: boolean }>
+
+export const REARM_BELOW = 80
+
+/** A limit window's key: its reset time rounded down to the UTC hour, so jitter doesn't make a new window. */
+export function windowKey(resetsAt: string | null): string {
+  const t = resetsAt ? Date.parse(resetsAt) : NaN
+  return Number.isFinite(t) ? new Date(Math.floor(t / 3_600_000) * 3_600_000).toISOString() : 'unknown'
+}
+
+/** The plan-limit toasts due now, and the new `fired` to keep: a kind toasts at 90% or more while
+ *  armed, then stays quiet until it drops below 80% or its window changes. */
+export function limitToasts(limits: readonly Limit[], fired: Readonly<Fired>, now: number): { toasts: Toast[]; fired: Fired } {
+  const next: Fired = { ...fired }
+  const toasts: Toast[] = []
+  for (const l of limits) {
+    const key = windowKey(l.resetsAt)
+    let st = next[l.kind]
+    if (st && (l.percent < REARM_BELOW || st.key !== key)) st = { key, armed: true }
+    if (!st || st.armed) {
+      if (l.percent >= TOAST_AT) {
+        toasts.push({
+          kind: l.kind,
+          window: key,
+          text: `Mallow: your ${rateName(l.kind).toLowerCase()} is ${Math.round(l.percent)}% used${l.resetsAt ? `, ${resetText(l.resetsAt, now)}` : ''}.`,
+        })
+        st = { key, armed: false }
+      } else if (st) st = { key, armed: true }
+    }
+    if (st) next[l.kind] = st
+  }
+  return { toasts, fired: next }
 }
 
 export type Line = { text: string; bold?: true; dim?: true }
