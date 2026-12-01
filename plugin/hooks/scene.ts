@@ -22,7 +22,7 @@ export type Look = { theme: 'day' | 'night' | 'knight'; pose: Pose; outfit: stri
 const hOf = (n: string) => SPR[n]?.h ?? 100
 const U = { m: 66 / hOf('m-idle'), b: 36 / hOf('b-ginger-idle'), d: 112 / hOf('d-battle1') }
 
-const WEAR: Record<string, { w: number; dy: number; dx?: number; ex?: number; eyes?: boolean; neck?: boolean }> = {
+const WEAR: Record<string, { w: number; dy: number; dx?: number; ex?: number; eyes?: boolean }> = {
   'h-party': { w: 0.4, dy: 0.17 }, 'h-crown': { w: 0.5, dy: 0.15 }, 'h-flowers': { w: 0.84, dy: 0.17 },
   'h-bow': { w: 0.36, dy: 0.16, dx: 0.3 }, 'h-beanie': { w: 0.86, dy: 0.3 }, 'h-chef': { w: 0.6, dy: 0.18 },
   'h-helmet': { w: 1.06, dy: 0.4 },
@@ -80,9 +80,8 @@ class Svg {
       const fix = HEAD_FIX[name] ?? HEAD_FIX[name.replace(/\d$/, '')]
       cx = ((fix ? fix * spr.w : spr.headX) - ax) + (p.dx ?? 0) * headW
     }
-    if (p.neck) cx = 0
     const top = -spr.h, hh = sideView ? spr.h : r.h
-    const y = p.eyes || p.neck ? top + p.dy * hh - ih / 2 : top + p.dy * hh - ih
+    const y = p.eyes ? top + p.dy * hh - ih / 2 : top + p.dy * hh - ih
     return `<use href="${this.use(item)}" transform="translate(${f1(cx - iw / 2)} ${f1(y)}) scale(${(iw / meta.w).toFixed(3)})"/>`
   }
 

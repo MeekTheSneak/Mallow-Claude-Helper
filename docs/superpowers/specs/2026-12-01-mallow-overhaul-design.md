@@ -117,10 +117,11 @@ Non-goals
 
 | Event | State |
 | --- | --- |
-| `prompt.submit` | `working` ("thinking") |
+| `prompt.submit` | `working` ("thinking"), and the session's title |
+| `turn.start` (main thread) | `working`, so a turn begun by a slash command, a skill or a wake-up shows too |
 | an assistant row with a tool call (`session.append`, main thread) | `working`, activity from the tool |
 | `classic.PermissionRequest`, or `classic.Notification` with `notification_type` meaning a permission prompt | `needs_ok`, `waitReason` from the message |
-| that tool's result row, after a `needs_ok` | back to `working` |
+| that tool's result row from the same thread (the helper's own for a helper's prompt), after a `needs_ok` | back to `working`, or to `your_turn` if the main turn had already ended |
 | `turn.complete` (main thread) | `your_turn` |
 | `classic.Notification` meaning idle input | stays `your_turn` |
 | `session.end` | `ended` |

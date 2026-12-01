@@ -3,17 +3,13 @@
 Items the phase 1 reviews found that belong to a later phase. Each later phase's plan starts by
 reading its section here.
 
-## Phase 2 (plugin)
-- `server.py`: plugin POSTs refresh `app.last_request`, so a browser-window Mallow would never idle-exit once the plugin posts every 15 s. Count only page requests.
-- `plugin_state.py`: reports are accepted in arrival order; ignore a report whose `sent` is older than the stored one. Cap the number of sessions kept (about 200).
-- `live.py`: baby/subagent ids from `a["id"][:10]` (tool ids start `toolu_01`) can collide; hash them.
-- `server.py`: set `Handler.timeout` (about 15 s); also closes the 413-drain slow-client item.
-- `app.json`: delete it on every exit path, or have the plugin ping `/api/ping` before posting, so reports never go to an unrelated server on a reused port.
-- `live.py`: `_read` and `records` skip a bad line or record silently; log once per error type.
-- `live.py`: a plugin report with no context window over a transcript above 200k suppresses the context alert; take the window from the transcript when the report lacks it.
-- `live.py`: `_after_scan` sees `ended` only through `fresh()`; a watcher stall over 45 s would miss it.
-- `tools/build_plugin_assets.py`: its generated-file header still says `web/sprites`.
-- Plugin state mapping: confirm the `notification_type` values for permission prompts and idle input on the installed build, as the spec says.
+## Phase 2 (plugin): done
+- Done (b2375fd): `server.py` plugin POSTs and pings no longer refresh `app.last_request`; `Handler.timeout` is 15 s.
+- Done (a63dc5b): `plugin_state.py` ignores a report whose `sent` is older than the stored one, and keeps at most 200 sessions.
+- Done (a3c7085): `live.py` hashes helper ids, logs a skipped line or record once per error type, takes the context window from the transcript when a report lacks it, and sees `ended` after a watcher stall.
+- Moved to the plugin (ff8fa3e): `app.json` is not deleted on every exit path; the plugin pings `/api/ping` and checks `"app": "mallow"` before every report, and reads the port from `app.json` or 47321.
+- Done (00bb5f8): `tools/build_plugin_assets.py` header names `mallow/web/sprites`.
+- Done (92c8957): the `notification_type` values are confirmed on 2.1.322 and 2.1.330 (`NEEDS_OK_NOTES`, `ANSWERED_NOTES`, `IDLE_NOTES` in `plugin/hooks/state.ts`).
 
 ## Phase 3 (desktop window)
 - Records need a first-seen time (fur order, ties by first seen) and state-change / ended events for plugin sessions (today only transcript `turn_end` events exist).

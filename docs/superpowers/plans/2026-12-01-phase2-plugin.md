@@ -80,7 +80,7 @@ Two builds are installed: the terminal CLI on PATH is **2.1.322** (it runs `vali
 ### Decisions this plan makes inside the spec
 
 - `needs_ok` also covers the other ways a session waits on the person: an `AskUserQuestion` call, and MCP elicitation dialogs (`elicitation_dialog`, `elicitation_url_dialog`, cleared by `elicitation_complete` / `elicitation_response`).
-- A permission prompt is cleared when that tool's call finishes (spec 5.2). Without `tool.run` in 2.1.322 there is no event at the moment the person approves, so an approved long command shows `needs_ok` until it ends. Recorded as a risk.
+- A permission prompt is cleared when that tool's call finishes in the same thread (spec 5.2): a helper's prompt by the helper's result, the main session's by the main thread's. Without `tool.run` in 2.1.322 there is no event at the moment the person approves, so an approved long command shows `needs_ok` until it ends. Recorded as a risk.
 - Subagents come from `$.agent.list()` (exact, includes background agents), refreshed on `SubagentStart`/`SubagentStop`, after each `Agent`/`Task` call and every 15 s; an `Agent`/`Task` call adds its own row at once so a helper shows before the engine lists it.
 - Reports are coalesced: a change while a post is in flight sends once more afterwards with the newest state.
 - `/clear`: the old session id is reported `ended` and never reported again; the new id starts at `idle`.
@@ -3569,7 +3569,7 @@ The pull request is for the owner to review and merge; never merge it.
 ## Risks and open points
 
 - **`tool.call` and moving a tool to the background.** The types say a `tool.call` hook that may match a tool turns off moving that tool to the background and a served call's live output. The 1.0 plugin had the same hook. If the owner wants that back, the start/finish wiring can move to `classic.PreToolUse` / `classic.PostToolUse` (only `register.tsx` changes; `state.ts` keeps its events).
-- **`needs_ok` after approval.** 2.1.322 has no `tool.run`, so a permission prompt clears when that tool's call finishes: an approved long command shows "needs your OK" until it ends. Revisit when the terminal CLI is at 2.1.330 or later (`tool.run` exists there), by adding a `toolRun` event.
+- **`needs_ok` after approval.** 2.1.322 has no `tool.run`, so a permission prompt clears when that tool's call finishes: an approved long command shows "needs your OK" until it ends. Accepted: a `tool.run` hook is no fix, since hooking it also turns off moving a tool to the background (as `tool.call` does), which the plugin promises never to do.
 - **`Progress` missing in 2.1.322.** The terminal pane draws its meters as text bars there; tests accept either form.
 - **Raster colours** on terminals without true colour are mapped by the terminal (spec 15).
 - **Posting to localhost** can be refused by an organisation's web-fetch policy: failures stay silent and the app falls back to transcripts (spec 15).

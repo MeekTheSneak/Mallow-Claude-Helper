@@ -26,9 +26,9 @@ Double-click **Open Mallow (Mac).command**, or run `python3 -m mallow` in this f
 
 Mallow quits by itself a few minutes after you close its window.
 
-## Mallow in Claude Code's side pane
+## Mallow in Claude Code
 
-Mallow also comes as a Claude Code plugin that lives in the side pane, right next to your session. Install it once, at the prompt of a terminal session:
+Mallow also comes as a Claude Code plugin: a quiet status line under the prompt, and a pane beside your session when you type `/mallow`. It needs Claude Code 2.1.322 or newer. Install it once, at the prompt of a terminal session:
 
 ```
 /plugin install mallow --marketplace MeekTheSneak/Mallow-Claude-Helper
