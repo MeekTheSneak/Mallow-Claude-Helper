@@ -1,6 +1,7 @@
 import http.client
 import json
 import threading
+from pathlib import Path
 from http.server import ThreadingHTTPServer
 
 from helpers import Sandbox
@@ -42,6 +43,14 @@ class Server(Sandbox):
         except ValueError:
             js = None
         return r.status, js, r
+
+    def test_page_uses_no_removed_endpoints(self):
+        js = (Path(__file__).resolve().parent.parent / "mallow" / "web" / "app.js").read_text(encoding="utf-8")
+        html = (Path(__file__).resolve().parent.parent / "mallow" / "web" / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("/api/harness", js)
+        self.assertNotIn("hInstall", js + html)
+        self.assertNotIn("<h3>Trims</h3>", html)
+        self.assertIn("/api/notices/ack", js)
 
     def test_ping(self):
         code, js, _ = self.req("GET", "/api/ping")
