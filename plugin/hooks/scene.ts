@@ -1,23 +1,22 @@
-// Draws Mallow's room as one SVG: the room, his wheel or the dragon, Mallow, his crew.
-// Animation is SMIL inside the SVG (frames swap by opacity, the wheel turns), so the
-// pane only redraws when something actually changes. A pane's SVG is capped at
-// 131,072 characters; every picture is defined once in <defs> and reused.
+// Mallow's room as one SVG, for the desktop app and VS Code: the room, his wheel or the dragon,
+// Mallow, and a baby hamster for each of this session's helpers (at most three). Animation is
+// SMIL inside the SVG (frames swap by opacity, the wheel turns), so the pane redraws only when
+// something changes. A pane's SVG is capped at 131,072 characters; every picture is defined
+// once in <defs> and reused.
 import { SPR } from './assets'
-import type { Baby, Mode } from '../types'
+import type { Pose } from '../types'
 
 export const W = 560
 export const H = 240
 const FLOOR = 208
 const LIMIT = 130_000
+const GLANCE_W = 140
+const GLANCE_H = 120
 
-type Look = {
-  theme: 'day' | 'night' | 'knight'
-  mode: Mode
-  outfit: string
-  crew: Baby[]
-  bug: boolean
-  nonce: number
-}
+/** A helper drawn as a baby hamster: its costume comes from its role, its fur from its id. */
+export type Crew = { id: string; role: string; fur: string }
+
+export type Look = { theme: 'day' | 'night' | 'knight'; pose: Pose; outfit: string; crew: Crew[] }
 
 // world size per encoded pixel, so each kind keeps its size relative to the others
 const hOf = (n: string) => SPR[n]?.h ?? 100
@@ -49,6 +48,7 @@ const HAT: Record<string, string> = {
 }
 
 const f1 = (n: number) => (Math.round(n * 10) / 10).toString()
+const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 class Svg {
   used = new Set<string>()
@@ -113,7 +113,7 @@ class Svg {
     return s
   }
 
-  /** Place something drawn in a kind's own pixels into the room. */
+  /** Place something drawn in a kind's own pixels into the picture. */
   place(x: number, y: number, scale: number, inner: string, rot = 0): string {
     return `<g transform="translate(${f1(x)} ${f1(y)})${rot ? ` rotate(${f1(rot)})` : ''} scale(${scale.toFixed(4)})">${inner}</g>`
   }
@@ -129,25 +129,17 @@ class Svg {
     return `<ellipse cx="${f1(x)}" cy="${f1(y)}" rx="${f1(rx)}" ry="${f1(Math.max(2, rx * 0.16))}" fill="rgba(60,30,10,.16)"/>`
   }
 
-  done(alt: string, budgetCheck = true): string {
+  done(alt: string, w = W, h = H): string {
     const defs = [...this.used].map(n => {
       const s = SPR[n]
       if (!s) return ''
       return `<image id="${n}" width="${s.w}" height="${s.h}" href="data:image/${s.mime};base64,${s.d}"/>`
     }).join('')
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img"><title>${alt}</title>` +
-      `<defs><filter id="night"><feColorMatrix type="matrix" values="0.72 0 0 0 0 0 0.76 0 0 0 0 0 0.95 0 0 0 0 0 1 0"/></filter>` +
-      `<path id="heart" d="M0 3C-4-3-10 1-6 6L0 11 6 6C10 1 4-3 0 3Z" fill="#E98B8B" stroke="#5A3424" stroke-width="1.5"/></defs>` +
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img"><title>${esc(alt)}</title>` +
+      `<defs><filter id="night"><feColorMatrix type="matrix" values="0.72 0 0 0 0 0 0.76 0 0 0 0 0 0.95 0 0 0 0 0 1 0"/></filter></defs>` +
       `<defs>${defs}</defs>${this.body.join('')}</svg>`
-    return budgetCheck && svg.length > LIMIT ? '' : svg
+    return svg.length > LIMIT ? '' : svg
   }
-}
-
-function heartsFx(x: number, y: number, nonce: number): string {
-  // a fresh nonce makes a new drawing, so the hearts play again
-  return [0, 1, 2].map(i => `<g opacity="0" data-n="${nonce}"><use href="#heart" transform="translate(${x + (i - 1) * 12} ${y})"/>` +
-    `<animateTransform attributeName="transform" type="translate" from="0 0" to="${(i - 1) * 6} -34" begin="${i * 0.25}s" dur="1.6s" fill="freeze"/>` +
-    `<animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.1;0.7;1" begin="${i * 0.25}s" dur="1.6s" fill="freeze"/></g>`).join('')
 }
 
 function zzz(x: number, y: number): string {
@@ -156,19 +148,22 @@ function zzz(x: number, y: number): string {
     `<animateTransform attributeName="transform" type="translate" values="0 0;4 -16" dur="2.4s" begin="${i * 1.2}s" repeatCount="indefinite"/></text>`).join('')
 }
 
-/** Mallow's main pose for a mode, used by the terminal's single picture too. */
-export function poseFor(theme: string, mode: Mode): string {
+/** Mallow's sprite for a pose. */
+export function poseFor(theme: string, pose: Pose): string {
   const knight = theme === 'knight'
-  switch (mode) {
+  switch (pose) {
     case 'work': return knight ? 'k-swing2' : 'm-run1'
     case 'turn': return knight ? 'k-victory' : 'm-wave'
     case 'sleep': return 'm-sleep'
     case 'alert': return 'm-alert'
-    case 'eat': return 'm-eat'
-    case 'dance': return 'm-dance'
-    case 'pet': return 'm-blink'
     default: return knight ? 'k-ready' : 'm-idle'
   }
+}
+
+/** What Mallow wears: the Knight's helmet, else his outfit's hat; none asleep or mid-swing. */
+function wearFor(look: Look) {
+  const hat = look.theme === 'knight' ? 'h-helmet' : HAT[look.outfit]
+  return (name: string) => (name === 'm-sleep' || /^k-swing\d$/.test(name) || !hat ? [] : [hat])
 }
 
 export function sceneSvg(look: Look, alt: string): string {
@@ -182,16 +177,15 @@ export function sceneSvg(look: Look, alt: string): string {
 
 function draw(look: Look, alt: string, lite: number): string {
   const g = new Svg()
-  const { theme, mode } = look
+  const { theme, pose } = look
   const knight = theme === 'knight'
   const tint = theme === 'night' ? ' filter="url(#night)"' : ''
   const b = g.body
   b.push(`<use href="${g.use(`room-${theme}`)}"/>`)
 
-  const hat = knight ? 'h-helmet' : HAT[look.outfit]
-  const mWear = (pose: string) => (pose === 'm-sleep' || /^k-swing\d$/.test(pose) || !hat ? [] : [hat])
-  const mallow = (pose: string, faceRight = false) => g.figure(pose, mWear(pose), 'm-idle', faceRight)
-  const working = mode === 'work'
+  const wear = wearFor(look)
+  const mallow = (name: string, faceRight = false) => g.figure(name, wear(name), 'm-idle', faceRight)
+  const working = pose === 'work'
   const crew = look.crew.slice(0, lite ? 2 : 3)
 
   if (!knight) {
@@ -228,7 +222,7 @@ function draw(look: Look, alt: string, lite: number): string {
   } else {
     // the dragon: asleep, fighting, or seeing stars
     const dragon = working ? (lite >= 2 ? ['d-battle1', 'd-battle4'] : ['d-battle1', 'd-battle2', 'd-battle3', 'd-battle4'])
-      : mode === 'turn' ? ['d-dizzy'] : ['d-sleep']
+      : pose === 'turn' ? ['d-dizzy'] : ['d-sleep']
     const dTimes = dragon.length === 4 ? [700, 420, 260, 520] : dragon.map(() => 700)
     b.push(g.shadow(470, 205, 52) + g.place(470, 205, U.d, g.frames(dragon, dTimes, n => g.figure(n, [], 'd-battle1', false))))
     if (working) {
@@ -245,25 +239,27 @@ function draw(look: Look, alt: string, lite: number): string {
 
   // Mallow when he's not working
   if (!working) {
-    const x = knight ? 250 : mode === 'sleep' ? 420 : 300
-    const y = FLOOR
-    const pose = poseFor(theme, mode)
-    let inner = mode === 'idle' && !knight
+    const x = knight ? 250 : pose === 'sleep' ? 420 : 300
+    const inner = pose === 'idle' && !knight
       ? g.frames(['m-idle', 'm-blink'], [2800, 160], n => mallow(n))
-      : mallow(pose)
-    if (mode === 'dance') {
-      inner = `<g><animateTransform attributeName="transform" type="rotate" values="-8 0 -30;8 0 -30;-8 0 -30" dur="0.8s" repeatCount="indefinite"/>${inner}</g>`
-    }
-    b.push(g.shadow(x, y, 26) + g.place(x, y, U.m, inner))
-    if (mode === 'pet') b.push(heartsFx(x, y - 70, look.nonce))
-    if (mode === 'sleep') b.push(zzz(x + 18, y - 52))
-    if (mode === 'eat') b.push(g.prop('p-seed', x + 30, y + 2, 12))
-  }
-
-  // a bug on the floor while the last command is failing
-  if (look.bug) {
-    const name = knight ? 'p-slime' : 'p-beetle'
-    b.push(`<g><animateTransform attributeName="transform" type="translate" values="0 0;-60 0;0 0" dur="9s" repeatCount="indefinite"/>${g.prop(name, 380, FLOOR + 8, 18)}</g>`)
+      : mallow(poseFor(theme, pose))
+    b.push(g.shadow(x, FLOOR, 26) + g.place(x, FLOOR, U.m, inner))
+    if (pose === 'sleep') b.push(zzz(x + 18, FLOOR - 52))
   }
   return g.done(alt)
+}
+
+/** Mallow alone in the pose of the moment, for the desktop widget. */
+export function glanceSvg(look: Look, alt: string): string {
+  const g = new Svg()
+  const knight = look.theme === 'knight'
+  const wear = wearFor(look)
+  const fig = (name: string) => g.figure(name, wear(name), 'm-idle', false)
+  const inner = look.pose !== 'work' ? fig(poseFor(look.theme, look.pose))
+    : knight ? g.frames(['k-swing1', 'k-swing3'], [520, 300], fig)
+      : g.frames(['m-run1', 'm-run3'], [140, 140], fig)
+  const x = GLANCE_W / 2, y = GLANCE_H - 8
+  g.body.push(g.shadow(x, y, 30) + g.place(x, y, 96 / hOf('m-idle'), inner))
+  if (look.pose === 'sleep') g.body.push(zzz(x + 22, y - 76))
+  return g.done(alt, GLANCE_W, GLANCE_H)
 }

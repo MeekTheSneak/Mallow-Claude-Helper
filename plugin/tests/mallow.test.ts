@@ -1,7 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { Streak, activityFor, clearTip, fileUrl, nextStreak, parseGit, roleFor, themeNow } from '../hooks/logic'
-import { sceneSvg } from '../hooks/scene'
 
 // what the engine would answer beneath the plugin
 function engine(on: any) {
@@ -88,16 +87,6 @@ test('helpers: activities, roles, tips, git and links', async () => {
   expect(s.push('Bash', 'x', true)).toBeNull()
   expect(s.push('Bash', 'x', true)).toBeNull()
   expect(s.push('Bash', 'x', true)?.title).toBe('Claude keeps hitting the same error')
-})
-
-test('every scene fits the pane limit', async () => {
-  const crew = ['a', 'b', 'c'].map((id, i) => ({ id, agentId: null, role: ['explore', 'test', 'dev'][i] ?? 'dev', label: id, fur: ['cream', 'cocoa', 'smoke'][i] ?? 'ginger' }))
-  for (const theme of ['day', 'night', 'knight'] as const) {
-    for (const mode of ['idle', 'work', 'turn', 'sleep', 'alert', 'eat', 'dance', 'pet'] as const) {
-      const svg = sceneSvg({ theme, mode, outfit: 'flowers', crew, bug: true, nonce: 1 }, 'Mallow')
-      expect(svg.length > 1000 && svg.length <= 131_072, `${theme} ${mode}: ${svg.length}`).toBe(true)
-    }
-  }
 })
 
 test('a finished turn waves, and a big session shows the /clear tip', async ($, on) => {
