@@ -218,6 +218,7 @@ export const register: Register = on => {
     mem.started = true
     try {
       mem.cwd = e.cwd
+      mem.ended.delete(await $.session.id())
       const now = await $.clock.now()
       await update($, live, s => (s.changedAt === 0 || s.state === 'ended' ? initial(now) : s))   // a reload keeps what it knew
       await loadStyle($)
@@ -367,6 +368,8 @@ export const register: Register = on => {
       try {
         mem.title = ''
         mem.tools.clear()
+        mem.ended.delete(await $.session.id())                  // resuming back to an earlier id reports it again
+        mem.cwd = await $.session.cwd().catch(() => mem.cwd)
         const at = await $.clock.now()
         await update($, live, s => reduce(s, { type: 'clear', at }))
         await showStatus($)

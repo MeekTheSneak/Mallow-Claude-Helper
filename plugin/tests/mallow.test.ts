@@ -17,13 +17,13 @@ function world(on: any, opts: { app?: boolean; ping?: string; store?: Record<str
     clock: mock.clock(on, { now: T0 }),
     sid: 'sess-1', app: opts.app ?? true, ping: opts.ping ?? '{"app":"mallow","version":6}',
     fetches: 0, posts: [] as Post[], statuses: [] as (string | undefined)[], toasts: [] as string[],
-    hang: false, freeze: false, opens: 0, blits: [] as Record<string, unknown>[], runs: [] as string[][], panes: [] as unknown[], agents: [] as unknown[],
+    hang: false, freeze: false, resumeTo: '', opens: 0, blits: [] as Record<string, unknown>[], runs: [] as string[][], panes: [] as unknown[], agents: [] as unknown[],
   }
   mock.store(on, opts.store)
   mock.env(on, { HOME: 'C:\\Users\\tester', OS: 'Windows_NT' })
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('session.end', (_: unknown, e: { sessionId: string; reason: string }) => {
-    if (e.reason === 'clear' || e.reason === 'resume') w.sid = 'sess-2'                   // the engine goes on under a new id
+    if (e.reason === 'clear' || e.reason === 'resume') w.sid = w.resumeTo || 'sess-2'                   // the engine goes on under a new id
     return { sessionId: e.sessionId }
   })
   on('session.id', () => ({ value: w.sid }))
@@ -483,4 +483,20 @@ test('the pane inline on the main screen keeps a still pose; docked, it animates
   await w.clock.advance(800)
   expect(w.blits.length).toBeGreaterThan(0)
   await docked.unmount()
+})
+
+test('resuming back to an earlier session (A, B, A) reports it again', async ($, on) => {
+  const w = world(on)
+  await start($, w)
+  await $.session.end(resumed(w))                                 // A ends, B begins
+  await w.clock.settle()
+  w.resumeTo = 'sess-1'
+  await $.session.end(resumed(w))                                 // B ends, A is back
+  await w.clock.settle()
+  expect(w.posts.at(-1)!.body).toMatchObject({ session: 'sess-1', state: 'idle' })
+  await w.clock.advance(15_000)
+  expect(w.posts.at(-1)!.body).toMatchObject({ session: 'sess-1', state: 'idle' })
+  await $.prompt.submit({ text: 'back again' })
+  await w.clock.settle()
+  expect(w.posts.at(-1)!.body).toMatchObject({ session: 'sess-1', state: 'working' })
 })
