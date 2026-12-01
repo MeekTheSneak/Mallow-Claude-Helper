@@ -35,6 +35,10 @@ def _remove_trims() -> dict:
     if status == "removed":
         notice = ("Mallow 2.0 no longer trims what Claude reads, so he removed his old trims hook from your "
                   f"Claude Code settings. A backup of the settings file is at {backup}.")
+    elif status == "failed":
+        notice = ("Mallow 2.0 no longer trims what Claude reads, but he couldn't save your Claude Code settings, so "
+                  "his old trims hook is still there. Remove the PreToolUse hook that runs harness.py from "
+                  f"{paths.claude_settings_path()}.")
     elif status == "unreadable":
         notice = ("Mallow 2.0 no longer trims what Claude reads, but he couldn't read your Claude Code settings, so "
                   "he changed nothing there. If you used Mallow 1.0's trims, remove the PreToolUse hook that runs "

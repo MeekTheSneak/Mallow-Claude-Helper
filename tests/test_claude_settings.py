@@ -79,3 +79,42 @@ class Settings(Sandbox):
         out = self.path.read_text(encoding="utf-8")
         self.assertIn("a \u2014 b", out)
         self.assertEqual(json.loads(out), {"note": "a \u2014 b"})
+
+
+class HookMatching(Settings):
+    def test_lookalikes_are_not_trims_hooks(self):
+        for cmd in ("python C:/proj/marshmallow-app/test_harness.py", "python /x/my_harness.py",
+                    "python /x/mallow/my_harness.py", "python /home/x/marshmallow/harness.py"):
+            self.assertFalse(C.is_trims_hook({"type": "command", "command": cmd}), cmd)
+        for cmd in (r"python C:\Users\X\Mallow-Claude-Helper\harness.py", 'python "/x/mallow-main/harness.py"'):
+            self.assertTrue(C.is_trims_hook({"type": "command", "command": cmd}), cmd)
+
+    def test_odd_shapes_are_left_alone(self):
+        for data in ({"hooks": {"PreToolUse": [{"hooks": 5}]}},
+                     {"hooks": {"PreToolUse": [OLD_HOOK, {"hooks": {"a": 1}}]}}):
+            text = json.dumps(data)
+            self.write(text)
+            self.assertEqual(C.remove_trims_hook(), ("unreadable", None))
+            self.assertEqual(self.path.read_text(encoding="utf-8"), text)
+
+    def test_a_change_that_raises_writes_nothing(self):
+        self.write('{"a": 1}')
+
+        def bad(d):
+            raise TypeError("x")
+        ok, _msg, backup = C.edit_settings(bad)
+        self.assertFalse(ok)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), '{"a": 1}')
+
+    def test_backup_is_byte_exact(self):
+        raw = b"\xef\xbb\xbf" + json.dumps({"model": "x", "hooks": {"PreToolUse": [OLD_HOOK]}}, indent=2).replace("\n", "\r\n").encode()
+        self.path.write_bytes(raw)
+        status, backup = C.remove_trims_hook()
+        self.assertEqual(status, "removed")
+        self.assertEqual(backup.read_bytes(), raw)
+
+    def test_save_failure_is_failed_not_unreadable(self):
+        from unittest import mock
+        self.write({"hooks": {"PreToolUse": [OLD_HOOK]}})
+        with mock.patch.object(C, "edit_settings", return_value=(False, "x", None)):
+            self.assertEqual(C.remove_trims_hook(), ("failed", None))

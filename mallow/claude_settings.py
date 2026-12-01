@@ -4,6 +4,8 @@ All three switches were checked against Claude Code 2.1.322 on 2026-12-01 (the s
 from __future__ import annotations
 
 import json
+import re
+import shutil
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -70,15 +72,18 @@ def edit_settings(change):
         data.pop("hooks", None)
     if data.get("env") is None:
         data.pop("env", None)
-    if change(data) is False:
-        return True, "", None
+    try:
+        if change(data) is False:
+            return True, "", None
+    except Exception:
+        return False, "Your Claude Code settings are shaped in a way Mallow doesn't expect, so he left them alone.", None
     tmp = real.with_name(real.name + ".mallow-tmp")
     backup = None
     try:
         if text:
             backup = paths.backups_dir() / f"settings-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}.json"
             backup.parent.mkdir(parents=True, exist_ok=True)
-            backup.write_text(text, encoding="utf-8")
+            shutil.copy2(real, backup)               # byte-exact, keeps any byte-order mark and line endings
         real.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         tmp.replace(real)
@@ -150,7 +155,22 @@ def is_trims_hook(h) -> bool:
     if not isinstance(h, dict):
         return False
     s = str(h.get("command", "")) + " " + " ".join(map(str, h.get("args") or []))
-    return "harness.py" in s and "mallow" in s.lower()
+    for tok in re.split(r"[\s\"']+", s.replace("\\", "/")):
+        parts = tok.split("/")
+        if len(parts) >= 2 and parts[-1] == "harness.py" and parts[-2].lower().startswith("mallow"):
+            return True
+    return False
+
+
+def _odd_shape(data) -> bool:
+    """True when PreToolUse or a group's hooks isn't a list, so the file is left alone."""
+    hooks = data.get("hooks") if isinstance(data.get("hooks"), dict) else {}
+    groups = hooks.get("PreToolUse")
+    if groups is None:
+        return False
+    if not isinstance(groups, list):
+        return True
+    return any(isinstance(g, dict) and "hooks" in g and not isinstance(g["hooks"], list) for g in groups)
 
 
 def _has_trims_hook(data) -> bool:
@@ -162,7 +182,7 @@ def _has_trims_hook(data) -> bool:
 def remove_trims_hook():
     """Removes 1.0's trims hook and nothing else. Returns ("removed" | "absent" | "unreadable", backup or None)."""
     data = read_settings()
-    if data is None:
+    if data is None or _odd_shape(data):
         return "unreadable", None
     if not _has_trims_hook(data):
         return "absent", None
@@ -187,4 +207,4 @@ def remove_trims_hook():
 
     with LOCK:
         ok, _msg, backup = edit_settings(change)
-    return ("removed" if ok else "unreadable"), backup
+    return ("removed" if ok else "failed"), backup

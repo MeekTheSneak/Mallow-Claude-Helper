@@ -58,3 +58,15 @@ class Migrate(Sandbox):
         migrate.run()
         self.assertEqual(self.settings.read_text(encoding="utf-8"), "{nope")
         self.assertIn("couldn't read", migrate.notices()[0]["text"])
+
+    def test_odd_hooks_do_not_crash(self):
+        self.settings.write_text('{"hooks": {"PreToolUse": [{"hooks": 5}]}}', encoding="utf-8")
+        migrate.run()
+        self.assertIn("couldn't read", migrate.notices()[0]["text"])
+
+    def test_save_failure_notice(self):
+        from unittest import mock
+        self.settings.write_text(json.dumps({"hooks": {"PreToolUse": [HOOK]}}), encoding="utf-8")
+        with mock.patch("mallow.claude_settings.edit_settings", return_value=(False, "x", None)):
+            migrate.run()
+        self.assertIn("couldn't save", migrate.notices()[0]["text"])

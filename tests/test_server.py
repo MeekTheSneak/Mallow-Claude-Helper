@@ -89,3 +89,22 @@ class Server(Sandbox):
     def test_quit(self):
         self.assertEqual(self.req("POST", "/api/quit", {})[0], 200)
         self.assertTrue(self.quit_called)
+
+    def test_bad_static_paths_are_404(self):
+        for p in ("/%5C%5Cevil%5Cshare%5Cx", "/%00", "/a/%2e%2e/%2e%2e/x", "/C:/Windows/win.ini"):
+            self.assertEqual(self.req("GET", p)[0], 404, p)
+
+    def test_deeply_nested_json_is_400(self):
+        self.assertEqual(self.req("POST", "/api/plugin/state", b"[" * 16000)[0], 400)
+
+    def test_handler_exception_is_500_json(self):
+        def boom(body):
+            raise RuntimeError("x")
+        self.app.reports.accept = boom
+        code, js, _ = self.req("POST", "/api/plugin/state", {"v": 1})
+        self.assertEqual((code, js), (500, {"ok": False, "error": "internal error"}))
+
+    def test_string_false_does_not_turn_a_switch_on(self):
+        self.req("POST", "/api/settings", {"action": "switch", "id": "suggestions", "enabled": "false"})
+        sw = self.req("GET", "/api/settings")[1]["switches"]
+        self.assertFalse(next(s for s in sw if s["id"] == "suggestions")["on"])

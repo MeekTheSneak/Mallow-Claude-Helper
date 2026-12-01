@@ -77,11 +77,30 @@ def make_handler(app):
                 return None, 413
             try:
                 data = json.loads(self.rfile.read(length) or b"{}")
-            except (ValueError, OSError):
+            except (ValueError, OSError, RecursionError):
                 return None, 400
             return (data, 200) if isinstance(data, dict) else (None, 400)
 
         def do_GET(self):
+            try:
+                return self._get()
+            except Exception as e:
+                return self._fail(e)
+
+        def do_POST(self):
+            try:
+                return self._post()
+            except Exception as e:
+                return self._fail(e)
+
+        def _fail(self, e):
+            print(f"mallow: request failed: {e!r}", file=sys.stderr)
+            try:
+                return self._send(500, {"ok": False, "error": "internal error"})
+            except OSError:
+                return None
+
+        def _get(self):
             if not self._host_ok():
                 return self._send(403, {"error": "forbidden"})
             app.last_request = time.time()
@@ -109,13 +128,15 @@ def make_handler(app):
         def _static(self, path):
             if path == "/":
                 path = "/index.html"
+            if any(c in path for c in ("\\", ":", "\x00")) or ".." in path.split("/"):
+                return self._send(404, {"error": "not found"})
             target = (WEB / path.lstrip("/")).resolve()
             if WEB.resolve() not in target.parents or not target.is_file():
                 return self._send(404, {"error": "not found"})
             extra = {"Content-Security-Policy": CSP} if target.suffix == ".html" else None
             return self._send(200, target.read_bytes(), CONTENT_TYPES.get(target.suffix, "application/octet-stream"), extra)
 
-        def do_POST(self):
+        def _post(self):
             if not self._host_ok() or self.headers.get("X-Mallow") != "1":
                 return self._send(403, {"error": "forbidden"})
             app.last_request = time.time()
@@ -129,9 +150,9 @@ def make_handler(app):
             if path == "/api/settings":
                 act = body.get("action")
                 if act == "switch":
-                    ok, msg = claude_settings.Switches().set(str(body.get("id")), bool(body.get("enabled")))
+                    ok, msg = claude_settings.Switches().set(str(body.get("id")), body.get("enabled") is True)
                 elif act == "startup":
-                    ok, msg = shortcuts.set_startup(bool(body.get("enabled"))), ""
+                    ok, msg = shortcuts.set_startup(body.get("enabled") is True), ""
                 else:
                     ok, msg = False, "unknown action"
                 return self._send(200, {"ok": ok, "message": msg, **settings_state()})

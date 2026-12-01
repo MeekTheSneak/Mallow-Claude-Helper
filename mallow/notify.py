@@ -38,5 +38,5 @@ def notify(title, body) -> bool:
     try:
         subprocess.Popen(argv, env={**os.environ, **extra}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
         return True
-    except OSError:
+    except (OSError, ValueError):
         return False
