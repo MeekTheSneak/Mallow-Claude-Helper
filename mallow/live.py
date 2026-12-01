@@ -56,6 +56,8 @@ class LiveFile:
         self.stuck = A.StuckWatch()
         self.launches = []           # (ts, type, description, tool_use_id) for Agent tool calls
         self.last_status = None
+        self.meta = None             # parsed agent-<id>.meta.json (subagents), or None
+        self.meta_mtime = None
 
     def active_at(self):
         """When the session last really did something. Claude Code sometimes touches old files
@@ -388,13 +390,45 @@ class Watcher:
             "bug": f.bash_failing, "at": f.active_at(),
         }
 
+    @staticmethod
+    def _meta(sf):
+        """The subagent's sibling .meta.json, re-read only when its modified time changes. Never raises."""
+        mp = os.path.splitext(sf.path)[0] + ".meta.json"
+        try:
+            mtime = os.stat(mp).st_mtime
+        except OSError:
+            sf.meta, sf.meta_mtime = None, None
+            return None
+        if mtime != sf.meta_mtime:
+            sf.meta_mtime = mtime
+            try:
+                with open(mp, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                sf.meta = data if isinstance(data, dict) else None
+            except (OSError, ValueError):
+                sf.meta = None
+        return sf.meta
+
     def _subagents(self, focus, now):
         """One session's subagents that are still running (the caller holds the lock)."""
         subs = sorted([f for f in self.files.values() if f.is_sub and f.parent_sid == focus.sid],
                       key=lambda f: f.first_ts or datetime.min.replace(tzinfo=timezone.utc))
         used, out = set(), []
         for sf in subs:
+            info = self._meta(sf)
+            if info is not None:
+                if isinstance(info.get("toolUseId"), str):
+                    used.add(info["toolUseId"])          # its launch is accounted for, finished or not
+                if info.get("finished") is True:
+                    continue
             if sf.status(now) in ("idle", "your_turn"):
+                continue
+            if info is not None:                       # newer Claude Code: the subagent says what it is
+                atype = info.get("agentType") if isinstance(info.get("agentType"), str) else ""
+                desc = info.get("description") if isinstance(info.get("description"), str) else ""
+                act = sf.current_activity()
+                out.append({"id": hashlib.sha1(sf.path.encode()).hexdigest()[:10], "role": role_for(atype),
+                            "type": atype, "label": (act or {}).get("label") or desc or "thinking"})
                 continue
             meta = None
             for launch in focus.launches:              # earliest unused launch that came before this subagent

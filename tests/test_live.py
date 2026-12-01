@@ -1,9 +1,12 @@
+import json
+import os
 import time
 from datetime import datetime, timedelta, timezone
 
 from helpers import Sandbox, Transcript
 
 from mallow.alerts import AlertBook
+from mallow.transcripts import role_for
 from mallow.live import Watcher
 from mallow.plugin_state import PluginReports
 
@@ -204,3 +207,54 @@ class Live(Sandbox):
         reports.accept(report("s1", "your_turn"))                 # a heartbeat keeps it fresh
         r = next(r for r in w.records(clock[0]) if r["id"] == "s1")
         self.assertEqual(r["state"], "idle")
+
+    def _sub(self, name, prompt, meta=None, finish=False, secs=90):
+        sub = Transcript("s1", "/w/app", start=datetime.now(timezone.utc) - timedelta(seconds=secs))
+        sub.prompt(prompt)
+        if finish:
+            sub.result(sub.tool("SubagentHandback", {"message": "done"}), content="ok")
+        path = self.projects / "-w" / "s1" / "subagents" / f"{name}.jsonl"
+        sub.write(path)
+        if meta is not None:
+            path.with_suffix(".meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    def _main(self, n=1):
+        main = self.t()
+        main.prompt("go")
+        tids = [main.tool("Agent", {"description": f"launch {i}", "subagent_type": "general-purpose"}) for i in range(n)]
+        main.write(self.projects / "-w" / "s1.jsonl")
+        return tids
+
+    def test_finished_subagent_with_meta_is_not_listed(self):
+        (t1,) = self._main()
+        self._sub("agent-a", "review", {"agentType": "general-purpose", "description": "Review it",
+                                         "toolUseId": t1, "finished": True}, finish=True)
+        self.w.scan(self.now)
+        self.assertEqual(self.rec()["subagents"], [])
+
+    def test_running_subagents_use_their_own_meta(self):
+        t1, t2 = self._main(2)
+        self._sub("agent-a", "one", {"agentType": "general-purpose", "description": "first", "toolUseId": t1}, secs=100)
+        self._sub("agent-b", "two", {"agentType": "Explore", "description": "second", "toolUseId": t2}, secs=50)
+        self.w.scan(self.now)
+        got = sorted((s["label"], s["role"], s["type"]) for s in self.rec()["subagents"])
+        self.assertEqual(got, [("first", role_for("general-purpose"), "general-purpose"), ("second", "explore", "Explore")])
+
+    def test_meta_flip_to_finished_is_noticed(self):
+        (t1,) = self._main()
+        self._sub("agent-a", "one", {"agentType": "Explore", "description": "first", "toolUseId": t1})
+        self.w.scan(self.now)
+        self.assertEqual(len(self.rec()["subagents"]), 1)
+        mp = self.projects / "-w" / "s1" / "subagents" / "agent-a.meta.json"
+        mp.write_text(json.dumps({"agentType": "Explore", "description": "first", "toolUseId": t1, "finished": True}),
+                      encoding="utf-8")
+        os.utime(mp, (self.now + 5, self.now + 5))
+        self.w.scan(self.now)
+        self.assertEqual(self.rec()["subagents"], [])
+
+    def test_unreadable_meta_means_no_meta(self):
+        self._main()
+        self._sub("agent-a", "one")
+        (self.projects / "-w" / "s1" / "subagents" / "agent-a.meta.json").write_text("{nope", encoding="utf-8")
+        self.w.scan(self.now)
+        self.assertEqual(len(self.rec()["subagents"]), 1)
