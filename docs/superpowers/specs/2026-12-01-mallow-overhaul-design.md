@@ -92,6 +92,7 @@ Non-goals
   "session": "uuid", "cwd": "C:/path", "title": "first prompt line or summary",
   "state": "working | needs_ok | your_turn | idle | ended",
   "activity": "running npm test",
+  "activityKind": "bash",
   "waitReason": "Bash wants approval",
   "subagents": [{"id": "toolu_x", "type": "Explore", "label": "find the parser"}],
   "model": "claude-opus-5-5",
@@ -103,6 +104,7 @@ Non-goals
 }
 ```
 
+- activityKind is the activity's kind (edit, read, bash, web, agent, plan, think, other), used to pick an icon.
 - Sent on every state change and repeated every 15 s while the session lives, so an app opened
   mid-session catches up. `ended` is sent from `session.end`.
 - Port: the app writes `~/.mallow/app.json` (`{"port": 47321, "pid": ..., "version": ...}`) at start.
