@@ -1,7 +1,9 @@
 // Pure helpers for Mallow's pane: no `$`, so they can be tested on their own.
-import type { Activity, Alert, FileRow, RateWindow, Theme } from '../types'
+import type { Activity, Alert, FileRow, Limit, Pose, RateWindow, Theme } from '../types'
 
 export const FURS = ['ginger', 'cream', 'cocoa', 'smoke'] as const
+
+export const THEMES = ['auto', 'day', 'night', 'knight'] as const
 
 export const ROLE_NAMES: Record<string, string> = {
   explore: 'Explorer', plan: 'Planner', test: 'Tester', review: 'Reviewer', docs: 'Librarian',
@@ -37,6 +39,10 @@ export function activityFor(tool: string, input: Record<string, unknown>): Activ
       return { kind: 'agent', label: `sending a helper: ${str('description').slice(0, 30)}` }
     case 'TodoWrite': case 'TaskCreate': case 'TaskUpdate':
       return { kind: 'plan', label: 'updating the plan' }
+    case 'ExitPlanMode':
+      return { kind: 'plan', label: 'showing you the plan' }
+    case 'AskUserQuestion':
+      return { kind: 'other', label: 'asking you a question' }
     default:
       return { kind: 'other', label: tool.startsWith('mcp__') ? `using ${tool.split('__')[1] || 'a tool'}` : `using ${tool}` }
   }
@@ -171,4 +177,21 @@ export function fileUrl(abs: string): string {
 export function sortRates(rates: RateWindow[]): RateWindow[] {
   const order = (k: string) => (k === 'five_hour' ? 0 : k === 'seven_day' ? 1 : 2)
   return [...rates].sort((a, b) => order(a.kind) - order(b.kind))
+}
+
+/** The first line of a text that isn't blank, trimmed. */
+export function firstLine(text: string): string {
+  return (String(text ?? '').split(/\r?\n/).find(l => l.trim()) ?? '').trim()
+}
+
+/** Plan limits in a steady order: 5-hour, weekly, then any other. */
+export function sortLimits(limits: readonly Limit[]): Limit[] {
+  const order = (k: string) => (k === 'five_hour' ? 0 : k === 'seven_day' ? 1 : 2)
+  return [...limits].sort((a, b) => order(a.kind) - order(b.kind))
+}
+
+/** Which pixels.ts entry draws a pose: Knight's own where there is one, and two frames for work. */
+export function rasterKey(theme: 'day' | 'night' | 'knight', pose: Pose, frame: 0 | 1, has: (key: string) => boolean): string {
+  const base = pose === 'work' ? (frame ? 'work2' : 'work1') : pose
+  return theme === 'knight' && has(`k-${base}`) ? `k-${base}` : base
 }
