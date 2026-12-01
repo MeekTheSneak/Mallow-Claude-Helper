@@ -164,3 +164,43 @@ class Live(Sandbox):
         self.assertEqual(snap["focus"]["id"], "s1")
         self.assertEqual(len(snap["incidents"]), 1)
         self.assertEqual(snap["sessions"][0]["state"], "working")
+
+    def test_a_resumed_session_that_ends_again_stays_gone(self):
+        clock = [self.now]
+        reports = PluginReports(clock=lambda: clock[0])
+        w = Watcher(self.projects, self.alerts, reports, start=self.now - 3600)
+        path = self.projects / "-w" / "s1.jsonl"
+        t = self.t()
+        t.prompt("fix it")
+        for _ in range(3):
+            t.result(t.tool("Bash", {"command": "cargo build"}), content="error", is_error=True)
+        t.write(path)
+        w.scan(clock[0])
+        reports.accept(report("s1", "ended"))
+        w.scan(clock[0])
+        self.assertIsNone(next((r for r in w.records(clock[0]) if r["id"] == "s1"), None))
+        clock[0] += 120                                           # resumed: the transcript moves again
+        t2 = Transcript("s1", "/w/app", start=datetime.fromtimestamp(clock[0] - 60, timezone.utc))
+        t2.prompt("carry on")
+        for _ in range(3):
+            t2.result(t2.tool("Bash", {"command": "make"}), content="error", is_error=True)
+        t2.write(path)
+        w.scan(clock[0])
+        self.assertTrue(self.alerts.for_session("s1"))
+        reports.accept(report("s1", "ended"))
+        w.scan(clock[0])
+        self.assertEqual(self.alerts.for_session("s1"), [])
+        self.assertNotIn("s1", w.ctx_watch)
+        clock[0] += 120                                           # the second ended report goes stale
+        w.scan(clock[0])
+        self.assertIsNone(next((r for r in w.records(clock[0]) if r["id"] == "s1"), None))
+
+    def test_your_turn_report_without_cache_info_goes_idle(self):
+        clock = [self.now]
+        reports = PluginReports(clock=lambda: clock[0])
+        w = Watcher(self.projects, self.alerts, reports, start=self.now - 3600)
+        reports.accept(report("s1", "your_turn"))
+        clock[0] += 31 * 60
+        reports.accept(report("s1", "your_turn"))                 # a heartbeat keeps it fresh
+        r = next(r for r in w.records(clock[0]) if r["id"] == "s1")
+        self.assertEqual(r["state"], "idle")

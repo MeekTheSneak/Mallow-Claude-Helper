@@ -99,3 +99,18 @@ class Book(Sandbox):
         self.path.write_text(json.dumps({"incidents": [{"id": "x", "kind": "reread", "title": "t", "detail": "d"}],
                                          "acked": ["y"]}), encoding="utf-8")
         self.assertEqual(self.book().items, [])
+
+    def test_corrupt_state_file_never_stops_start_up(self):
+        self.path.parent.mkdir(parents=True)
+        good = {"id": "g", "session": "s1", "kind": "stuck", "title": "T", "detail": "D", "at": self.now}
+        junk = [{"id": "a", "session": "s", "kind": "k", "title": "t", "detail": "d", "at": "soon"},
+                {"id": "b", "session": "s", "at": self.now},
+                {"id": "c", "session": "s", "kind": "k", "title": "t", "detail": "d", "at": float("inf")},
+                "text", 5, None, good]
+        self.path.write_text(json.dumps({"alerts": junk}), encoding="utf-8")
+        b = self.book()
+        self.assertEqual([a["id"] for a in b.items], ["g"])
+        self.assertIsNotNone(b.add("s1", "big_result", "T", "D2"))
+        for text in ("[1, 2]", '{"alerts": "no"}', "not json"):
+            self.path.write_text(text, encoding="utf-8")
+            self.assertEqual(self.book().items, [])

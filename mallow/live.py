@@ -325,7 +325,7 @@ class Watcher:
                     self.emit(lf, lf.last_ts or datetime.now(timezone.utc), "turn_end", secs=max(0, int(end - begin)))
                 lf.last_status = st
         for sid, rep in self.reports.fresh().items():
-            if rep["state"] == "ended" and sid not in self.ended:
+            if rep["state"] == "ended" and rep["received"] > self.ended.get(sid, 0):
                 self.ended[sid] = rep["received"]
                 self.alerts.end_session(sid)
                 self.ctx_watch.pop(sid, None)
@@ -421,7 +421,8 @@ class Watcher:
         """A record from a fresh plugin report, on top of the transcript's when there is one."""
         state = rep["state"]
         lte = rep["cache"]["lastTurnEnd"]
-        if state == "your_turn" and lte and now - lte / 1000 > YOUR_TURN_SECONDS:
+        turn_ended = lte / 1000 if lte else rep["changed"]
+        if state == "your_turn" and now - turn_ended > YOUR_TURN_SECONDS:
             state = "idle"
         r = dict(base) if base else {
             "title": "", "project": "", "branch": "", "turnStart": None, "model": "", "ctx": 0, "ctxWindow": 200_000,

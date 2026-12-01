@@ -1,6 +1,7 @@
 """Reports from the Mallow plugin running inside each Claude Code session (spec section 5.1)."""
 from __future__ import annotations
 
+import math
 import threading
 import time
 
@@ -15,7 +16,19 @@ def _str(v, n):
 
 
 def _num(v):
-    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    """A finite number, or None (booleans, NaN, Infinity and ints too big for a float are refused)."""
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return None
+    try:
+        f = float(v)
+    except OverflowError:
+        return None
+    return v if math.isfinite(f) else None
+
+
+def _int(v, hi):
+    n = _num(v)
+    return 0 if n is None else int(max(0, min(hi, n)))
 
 
 def _dict(v):
@@ -27,7 +40,14 @@ def _list(v, n):
 
 
 def validate(body):
-    """A clean report from a posted body, or (None, reason). Unknown fields are dropped."""
+    """A clean report from a posted body, or (None, reason). Unknown fields are dropped. Never raises."""
+    try:
+        return _validate(body)
+    except Exception:
+        return None, "malformed report"
+
+
+def _validate(body):
     if not isinstance(body, dict) or body.get("v") != 1:
         return None, "not a version 1 report"
     sid, state = _str(body.get("session"), 80), body.get("state")
@@ -46,9 +66,9 @@ def validate(body):
         "activity": _str(body.get("activity"), 120), "activityKind": _str(body.get("activityKind"), 20),
         "waitReason": _str(body.get("waitReason"), 200), "subagents": subs,
         "model": _str(body.get("model"), 80) or "",
-        "context": {"tokens": int(_num(ctx.get("tokens")) or 0), "window": int(_num(ctx.get("window")) or 0),
+        "context": {"tokens": _int(ctx.get("tokens"), 10 ** 9), "window": _int(ctx.get("window"), 10 ** 9),
                     "percent": _num(ctx.get("percent"))},
-        "cache": {"lastTurnEnd": _num(cache.get("lastTurnEnd")), "ttlSeconds": int(_num(cache.get("ttlSeconds")) or 0),
+        "cache": {"lastTurnEnd": _num(cache.get("lastTurnEnd")), "ttlSeconds": _int(cache.get("ttlSeconds"), 86400),
                   "hitRate": _num(cache.get("hitRate"))},
         "limits": limits, "costUsd": _num(body.get("costUsd")), "sent": _num(body.get("sent")),
     }, None

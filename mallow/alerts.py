@@ -7,6 +7,7 @@ Alerts clear when dismissed, when their session ends, or after 12 hours."""
 from __future__ import annotations
 
 import hashlib
+import math
 import threading
 import time
 
@@ -81,12 +82,23 @@ class AlertBook:
         self._load()
 
     def _load(self):
-        data = paths.read_json(self.path, {})
-        items = data.get("alerts") if isinstance(data, dict) else None
-        now = self.clock()
-        self.items = [a for a in (items if isinstance(items, list) else [])
-                      if isinstance(a, dict) and a.get("id") and a.get("session")
-                      and now - float(a.get("at") or 0) < KEEP_SECONDS]
+        try:
+            data = paths.read_json(self.path, {})
+            items = data.get("alerts") if isinstance(data, dict) else None
+            now = self.clock()
+            self.items = [a for a in (items if isinstance(items, list) else []) if self._valid(a, now)]
+        except Exception:
+            self.items = []
+
+    @staticmethod
+    def _valid(a, now):
+        if not isinstance(a, dict) or not all(isinstance(a.get(k), str) and a.get(k)
+                                              for k in ("id", "session", "kind", "title", "detail")):
+            return False
+        at = a.get("at")
+        if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at):
+            return False
+        return now - at < KEEP_SECONDS
 
     def _save(self):
         try:

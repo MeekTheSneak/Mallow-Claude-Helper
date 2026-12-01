@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from mallow import plugin_state as P
@@ -39,6 +40,33 @@ class Validate(unittest.TestCase):
         self.assertEqual(r["subagents"], [])
         self.assertNotIn("evil", r)
         self.assertEqual(r["cache"]["ttlSeconds"], 0)
+
+    def test_hostile_numbers_never_raise_and_stay_valid_json(self):
+        huge = 10 ** 400
+        for bad in (body(context={"tokens": float("inf"), "window": float("nan")}),
+                    body(costUsd=float("nan")),
+                    body(limits=[{"kind": "five_hour", "percent": huge}]),
+                    body(cache={"lastTurnEnd": float("inf"), "ttlSeconds": huge, "hitRate": float("nan")}),
+                    body(context={"tokens": huge, "window": -5}),
+                    body(sent=float("inf"))):
+            r, err = P.validate(bad)
+            if r is not None:
+                json.dumps(r, allow_nan=False)
+        r, _ = P.validate(body(context={"tokens": float("inf")}, costUsd=float("nan"),
+                               cache={"lastTurnEnd": float("inf"), "ttlSeconds": 10 ** 9}))
+        self.assertEqual(r["context"]["tokens"], 0)
+        self.assertIsNone(r["costUsd"])
+        self.assertIsNone(r["cache"]["lastTurnEnd"])
+        self.assertEqual(r["cache"]["ttlSeconds"], 86400)
+        r, _ = P.validate(body(limits=[{"kind": "five_hour", "percent": 10 ** 400}]))
+        self.assertEqual(r["limits"], [])
+        r, _ = P.validate(body(context={"tokens": 10 ** 20}))
+        self.assertEqual(r["context"]["tokens"], 10 ** 9)
+
+    def test_never_raises_on_anything(self):
+        for junk in (None, 5, "x", [], {"v": 1, "session": "s", "state": "working", "subagents": [{"id": 5}],
+                                         "limits": [None, {"kind": "k", "percent": [1]}]}):
+            P.validate(junk)
 
 
 class Store(unittest.TestCase):
