@@ -26,7 +26,7 @@ const settings = {
   hat: store.get('hat', 'none'),
   sound: store.get('sound', false),
   seeds: store.get('seeds', 0),
-  notifyCache: store.get('notifyCache', true),
+  notifyCache: store.get('notifyCache', false),
   tips: store.get('tips', true),
   focus: '',
 };

@@ -105,7 +105,8 @@ class Switches:
     @staticmethod
     def _current(data, t):
         if "env" in t:
-            env = data.get("env") or {}
+            env = data.get("env")
+            env = env if isinstance(env, dict) else {}
             return t["env"] in env, env.get(t["env"])
         return t["key"] in data, data.get(t["key"])
 

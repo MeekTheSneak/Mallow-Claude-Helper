@@ -23,6 +23,8 @@ def _remove_trims() -> dict:
     status, backup = claude_settings.remove_trims_hook()
     state, backups = paths.state_dir(), paths.backups_dir()
     moved = []
+    if status not in ("removed", "absent"):              # the hook may still run: leave its rules where it reads them
+        return _result(status, backup, moved, backups)
     for src in sorted(state.glob("harness-rules*.json")) + [state / "harness-log.jsonl"]:
         if src.exists():
             try:
@@ -32,6 +34,10 @@ def _remove_trims() -> dict:
             except OSError:
                 pass
     shutil.rmtree(state / "out", ignore_errors=True)
+    return _result(status, backup, moved, backups)
+
+
+def _result(status, backup, moved, backups) -> dict:
     if status == "removed":
         notice = ("Mallow 2.0 no longer trims what Claude reads, so he removed his old trims hook from your "
                   f"Claude Code settings. A backup of the settings file is at {backup}.")

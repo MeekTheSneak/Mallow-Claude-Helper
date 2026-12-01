@@ -1,4 +1,5 @@
 import json
+import shutil
 
 from helpers import Sandbox
 
@@ -58,6 +59,27 @@ class Migrate(Sandbox):
         migrate.run()
         self.assertEqual(self.settings.read_text(encoding="utf-8"), "{nope")
         self.assertIn("couldn't read", migrate.notices()[0]["text"])
+
+    def test_hook_that_stays_keeps_the_trims_files_where_they_are(self):
+        from unittest import mock
+        names = ("harness-rules.json", "harness-rules.before-pause.json", "harness-log.jsonl")
+        for how in ("unreadable", "failed"):
+            with self.subTest(how):
+                shutil.rmtree(self.state, ignore_errors=True)
+                self.state.mkdir()
+                self.old_files()
+                if how == "unreadable":
+                    self.settings.write_text("{nope", encoding="utf-8")
+                    migrate.run()
+                else:
+                    self.settings.write_text(json.dumps({"hooks": {"PreToolUse": [HOOK]}}), encoding="utf-8")
+                    with mock.patch("mallow.claude_settings.edit_settings", return_value=(False, "x", None)):
+                        migrate.run()
+                for name in names:
+                    self.assertTrue((self.state / name).exists(), name)
+                self.assertTrue((self.state / "out" / "1-npm-test.log").exists())
+                self.assertFalse((self.state / "backups").exists())
+                self.assertEqual(len(migrate.notices()), 1)
 
     def test_odd_hooks_do_not_crash(self):
         self.settings.write_text('{"hooks": {"PreToolUse": [{"hooks": 5}]}}', encoding="utf-8")

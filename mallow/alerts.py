@@ -65,7 +65,7 @@ class ContextWatch:
 
 
 def big_result(label: str, tokens: int):
-    if tokens < BIG_RESULT_TOKENS:
+    if tokens <= BIG_RESULT_TOKENS:
         return None
     return ("A huge tool result",
             f"{label} returned about {tokens:,} tokens. It now rides along on every later message in this session.")

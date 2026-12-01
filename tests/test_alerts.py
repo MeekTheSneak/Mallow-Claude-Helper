@@ -28,7 +28,8 @@ class Rules(unittest.TestCase):
 
     def test_big_result_threshold(self):
         self.assertIsNone(alerts.big_result("Read x", 19_999))
-        self.assertIn("20,000", alerts.big_result("Read x", 20_000)[1])
+        self.assertIsNone(alerts.big_result("Read x", 20_000))
+        self.assertIn("20,001", alerts.big_result("Read x", 20_001)[1])
 
     def test_context_alert_once_per_crossing(self):
         w = alerts.ContextWatch()

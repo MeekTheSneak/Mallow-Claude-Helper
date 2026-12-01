@@ -1,4 +1,5 @@
 import json
+import os
 
 from helpers import Sandbox
 
@@ -66,6 +67,29 @@ class Settings(Sandbox):
         self.write('{"model":"opus"}')
         self.assertEqual(C.remove_trims_hook(), ("absent", None))
         self.assertEqual(self.path.read_text(encoding="utf-8"), '{"model":"opus"}')
+
+    def test_symlinked_settings_stay_a_link_and_the_target_is_cleaned(self):
+        target = self.home / "dotfiles" / "claude-settings.json"
+        target.parent.mkdir()
+        raw = json.dumps({"model": "opus", "hooks": {"PreToolUse": [OLD_HOOK]}}).encode()
+        target.write_bytes(raw)
+        try:
+            os.symlink(target, self.path)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks are not permitted here")
+        status, backup = C.remove_trims_hook()
+        self.assertEqual(status, "removed")
+        self.assertTrue(self.path.is_symlink())
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"model": "opus"})
+        self.assertEqual(backup.read_bytes(), raw)
+
+    def test_non_dict_env_reads_as_empty_and_is_left_alone(self):
+        self.write({"env": ["x"]})
+        s = C.Switches()
+        self.assertFalse(any(x["on"] for x in s.state()))
+        ok, _msg = s.set("checkins", True)
+        self.assertFalse(ok)
+        self.assertEqual(self.read(), {"env": ["x"]})
 
     def test_unreadable_file_is_reported(self):
         self.write("{nope")
