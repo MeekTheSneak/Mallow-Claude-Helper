@@ -100,3 +100,31 @@ class Store(unittest.TestCase):
         ok, err = self.store.accept(body(state="nope"))
         self.assertFalse(ok)
         self.assertEqual(self.store.fresh(), {})
+
+    def test_a_late_older_report_is_ignored(self):
+        self.store.accept(body(state="needs_ok", sent=2000))
+        self.now += 1
+        self.assertEqual(self.store.accept(body(state="working", sent=1000)), (True, ""))
+        self.assertEqual(self.store.fresh()["s1"]["state"], "needs_ok")
+        self.store.accept(body(state="working", sent=3000))
+        self.assertEqual(self.store.fresh()["s1"]["state"], "working")
+
+    def test_reports_without_a_sent_time_go_by_arrival(self):
+        self.store.accept(body(state="needs_ok", sent=None))
+        self.store.accept(body(state="working", sent=None))
+        self.assertEqual(self.store.fresh()["s1"]["state"], "working")
+
+    def test_sessions_kept_are_capped(self):
+        for i in range(P.MAX_SESSIONS + 5):
+            self.store.accept(body(session=f"s{i}"))
+            self.now += 0.01
+        kept = self.store.recent()
+        self.assertEqual(len(kept), P.MAX_SESSIONS)
+        self.assertNotIn("s0", kept)
+        self.assertIn(f"s{P.MAX_SESSIONS + 4}", kept)
+
+    def test_recent_keeps_stale_reports(self):
+        self.store.accept(body(state="ended"))
+        self.now += 60
+        self.assertEqual(self.store.fresh(), {})
+        self.assertEqual(self.store.recent()["s1"]["state"], "ended")

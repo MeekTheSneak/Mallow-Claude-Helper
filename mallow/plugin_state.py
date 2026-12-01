@@ -9,6 +9,7 @@ STATES = ("working", "needs_ok", "your_turn", "idle", "ended")
 FRESH_SECONDS = 45
 FORGET_SECONDS = 6 * 3600
 MAX_BODY = 16 * 1024
+MAX_SESSIONS = 200          # sessions kept at most; the one heard from longest ago leaves first
 
 
 def _str(v, n):
@@ -37,6 +38,11 @@ def _dict(v):
 
 def _list(v, n):
     return v[:n] if isinstance(v, list) else []
+
+
+def _older(sent, prev_sent):
+    """True when a report says it was sent before the one already kept (both must say when)."""
+    return sent is not None and prev_sent is not None and sent < prev_sent
 
 
 def validate(body):
@@ -89,10 +95,15 @@ class PluginReports:
         now = self.clock()
         with self.lock:
             prev = self.latest.get(report["session"])
+            if prev is not None and _older(report["sent"], prev["sent"]):
+                return True, ""                       # an earlier report that arrived late: keep the newer
             same = prev is not None and (prev["state"], prev["activity"]) == (report["state"], report["activity"])
             report["received"] = now
             report["changed"] = prev["changed"] if same else now
             self.latest[report["session"]] = report
+            if len(self.latest) > MAX_SESSIONS:
+                oldest = min(self.latest, key=lambda k: self.latest[k]["received"])
+                del self.latest[oldest]
         return True, ""
 
     def fresh(self, max_age: float = FRESH_SECONDS) -> dict:
@@ -100,6 +111,10 @@ class PluginReports:
         with self.lock:
             self.latest = {k: r for k, r in self.latest.items() if now - r["received"] < FORGET_SECONDS}
             return {k: dict(r) for k, r in self.latest.items() if now - r["received"] <= max_age}
+
+    def recent(self) -> dict:
+        """Every report still kept (up to 6 hours), stale ones included."""
+        return self.fresh(FORGET_SECONDS)
 
     def latest_limits(self) -> list:
         with self.lock:
