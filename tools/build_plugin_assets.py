@@ -5,7 +5,7 @@ characters, so every picture is shrunk and palette-reduced here and stored as
 base64. Sizes are chosen per kind so each character keeps its size relative to
 the others, exactly as in the app.
 
-Run from the Mallow folder after changing web/sprites:
+Run from the Mallow folder after changing mallow/web/sprites:
     python tools/build_plugin_assets.py
 """
 import base64
@@ -16,7 +16,7 @@ from pathlib import Path
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
-SPRITES = ROOT / "web" / "sprites"
+SPRITES = ROOT / "mallow" / "web" / "sprites"
 OUT = ROOT / "plugin" / "hooks" / "assets.ts"
 META = json.loads((SPRITES / "sprites.json").read_text())
 

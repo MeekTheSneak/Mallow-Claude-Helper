@@ -26,7 +26,7 @@ const settings = {
   hat: store.get('hat', 'none'),
   sound: store.get('sound', false),
   seeds: store.get('seeds', 0),
-  notifyCache: store.get('notifyCache', true),
+  notifyCache: store.get('notifyCache', false),
   tips: store.get('tips', true),
   focus: '',
 };
@@ -870,12 +870,15 @@ function currentTip() {
   }
   return null;
 }
+let tipNotice = null;
 function renderTip() {
-  const t = currentTip(), box = $('#tip');
-  if (!t || store.get('tipsSeen', []).includes(t.key)) { box.hidden = true; tipKey = null; return; }
+  const n = live && live.notices && live.notices[0];
+  const t = n ? { key: 'notice:' + n.id, text: n.text, notice: n.id } : currentTip(), box = $('#tip');
+  if (!t || (!t.notice && store.get('tipsSeen', []).includes(t.key))) { box.hidden = true; tipKey = null; tipNotice = null; return; }
   box.hidden = false;
   if (t.key === tipKey) return;
   tipKey = t.key;
+  tipNotice = t.notice || null;
   $('#tipText').textContent = t.text;
   if (t.nudge) {
     if (!busy()) say('Good moment for a /clear if the next task is something new.', 4500);
@@ -884,8 +887,15 @@ function renderTip() {
 }
 $('#tipOk').addEventListener('click', () => {
   if (!tipKey) return;
-  store.set('tipsSeen', [...store.get('tipsSeen', []), tipKey].slice(-100));
-  $('#tip').hidden = true;
+  if (tipNotice) {
+    const id = tipNotice;
+    fetch('/api/notices/ack', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mallow': '1' }, body: JSON.stringify({ id }) }).catch(() => {});
+    if (live && live.notices) live.notices = live.notices.filter((x) => x.id !== id);
+  } else {
+    store.set('tipsSeen', [...store.get('tipsSeen', []), tipKey].slice(-100));
+  }
+  tipKey = null; tipNotice = null;
+  renderTip();
 });
 
 function renderAlerts() {
@@ -943,83 +953,32 @@ function cacheWarning(left, ttl) {
   notifyDesktop('Mallow: cache cooling soon', `${base(f.project) || 'Your session'} goes cold in about ${mins} min. Reply now, or let it go and start fresh later.`);
 }
 
-/* ================================================================ harness panel */
-let hState = null;
-async function harnessCall(body) {
+/* ================================================================ settings panel */
+let sState = null;
+async function settingsCall(body) {
   try {
-    const r = body ? await fetch('/api/harness', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mallow': '1' }, body: JSON.stringify(body) })
-                   : await fetch('/api/harness', { cache: 'no-store' });
-    hState = await r.json();
-    renderHarness();
-    return hState;
+    const r = body ? await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mallow': '1' }, body: JSON.stringify(body) })
+                   : await fetch('/api/settings', { cache: 'no-store' });
+    sState = await r.json();
+    renderSettings();
+    return sState;
   } catch (e) { return null; }
 }
 function sw(attrs, on, label) {
   return `<label class="switch"><input type="checkbox" ${attrs} ${on ? 'checked' : ''} aria-label="${esc(label)}"><i></i></label>`;
 }
-function renderHarness() {
-  if (!hState) return;
-  const h = hState, r = h.rules, on = h.installed && r.enabled;
-  $('#harness').classList.toggle('off', !on);
-  $('#hInstall').textContent = h.installed ? 'Turn off' : 'Turn on';
-  $('#hInstall').classList.toggle('ghost', h.installed);
-  const st = h.stats;
-  if (h.installed && !r.enabled) $('#hSaved').innerHTML = `Paused <button class="btn ghost small" id="hResume">Resume</button>`;
-  else $('#hSaved').textContent = st.savedWeek ? `Saved about ${fmtU(st.savedWeek)} tokens this week` : (h.installed ? 'On and watching' : '');
-  let rows = `<li><div class="what"><b>Big files are read in parts</b><span>Files over ${Math.round(r.read.min_bytes / 1000)} KB get their first ${r.read.lines} lines, plus a note on how to read more.</span></div>${sw('data-rule="read"', r.read.enabled, 'Big files rule')}</li>`;
-  for (const c of r.bash.commands) {
-    rows += `<li><div class="what"><b>${esc(c.key)}</b><span>Printed about ${kTok(c.avg_tokens)} tokens${c.times > 1 ? `, ${c.times} times` : ''}. Shows the error lines and the last ${c.tail}, and saves the full log.</span></div>${sw(`data-rule="bash" data-key="${esc(c.key)}"`, c.enabled, c.key)}</li>`;
-  }
-  if (!r.bash.commands.length) rows += `<li><div class="what"><span>No long build or test logs in your history yet. Mallow adds them here if he spots any.</span></div></li>`;
-  $('#hRules').innerHTML = rows;
-  $('#hTune').innerHTML = (h.tuneups || []).map((t) => `<li><div class="what"><b>${esc(t.title)}${t.recommended ? '<span class="rec">recommended</span>' : ''}</b><span>${esc(t.desc)}</span></div>${sw(`data-tune="${esc(t.id)}"`, t.on, t.title)}</li>`).join('');
-  $('#hRecent').innerHTML = st.recent.length ? st.recent.map((e) => {
-    const when = new Date(e.ts * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-    const what = e.kind === 'read' ? `read ${base(e.target)} (${e.kept} of ${e.lines.toLocaleString()} lines)` : `${e.target} (errors and last ${e.kept} lines)`;
-    return `<li><b>${esc(what)}</b><br>${when}${e.saved ? ` · about ${fmtU(e.saved)} tokens saved` : ''}</li>`;
-  }).join('') : `<li>${h.installed ? 'Nothing trimmed yet.' : 'Turn trims on and they show up here.'}</li>`;
-  const m = h.measure, v = h.verify;
-  let mh = '';
-  if (m && m.sessions) {
-    const share = (x) => m.total ? ` (${Math.abs(Math.round(x / m.total * 1000) / 10)}% of all your usage)` : '';
-    mh += `<b>Tested on your last ${m.sessions} sessions</b><div class="range">
-      <div><span>If Claude never needed the trimmed part</span><b class="good">saves ${fmtU(m.best)}</b>${share(m.best)}</div>
-      <div><span>If every trim sent Claude back for the rest</span><b class="${m.worst < 0 ? 'bad' : 'good'}">${m.worst < 0 ? 'costs' : 'saves'} ${fmtU(Math.abs(m.worst))}</b>${share(m.worst)}</div></div>
-      ${m.read + m.bash ? `${m.read} big file read${m.read === 1 ? '' : 's'} and ${m.bash} noisy command${m.bash === 1 ? '' : 's'} would have been trimmed. This replays your saved sessions, with no model calls.` : 'None of your past sessions had anything these rules would trim.'}`;
-  }
-  if (v && v.checked) {
-    const net = v.delivered - v.followedUp;
-    mh += `<div style="margin-top:8px"><b>Since the harness went on</b><br>${v.delivered} of ${v.checked} trims reached Claude as intended. Claude went back for the trimmed part ${v.followedUp} time${v.followedUp === 1 ? '' : 's'}${net > 0 ? `, so ${net} trim${net === 1 ? '' : 's'} saved usage outright` : ''}.${v.notDelivered ? ` ${v.notDelivered} weren't applied by Claude Code.` : ''}</div>`;
-  }
-  $('#hMeasure').innerHTML = mh;
-  $('#hMeasure').hidden = !mh;
-  $('#hStartup').checked = !!h.startup;
-  $('#hStartup').closest('.h-app').hidden = !String(h.platform).startsWith('win');
+function renderSettings() {
+  if (!sState) return;
+  $('#hTune').innerHTML = (sState.switches || []).map((t) => `<li><div class="what"><b>${esc(t.title)}${t.recommended ? '<span class="rec">recommended</span>' : ''}</b><span>${esc(t.desc)}</span></div>${sw(`data-tune="${esc(t.id)}"`, t.on, t.title)}</li>`).join('');
+  $('#hStartup').checked = !!sState.startup;
+  $('#hStartup').closest('.h-app').hidden = !String(sState.platform).startsWith('win');
   $('#hNotify').checked = settings.notifyCache;
-  $('#hNotify').closest('label').hidden = !String(h.platform).startsWith('win');
   $('#hTips').checked = settings.tips;
 }
-$('#hInstall').addEventListener('click', async () => {
-  const was = hState && hState.installed;
-  const r = await harnessCall({ action: was ? 'uninstall' : 'install' });
-  const msg = $('#hMsg');
-  if (!r || !r.ok) { msg.hidden = false; msg.textContent = r ? r.message : "Couldn't reach Mallow. Is his window still open?"; return; }
-  msg.hidden = false;
-  msg.textContent = was ? 'Harness is off. Your Claude Code settings are back to how they were.'
-    : 'Harness is on. It takes effect in Claude Code sessions you start from now on. A backup of your settings is in your .mallow folder.';
-  if (!was) { hearts(M.actor.x, M.actor.headY()); say('Harness is on. I\'ll trim the noisy stuff.', 3000); }
-});
-$('#hSaved').addEventListener('click', (e) => {
-  if (e.target.id === 'hResume') harnessCall({ action: 'rule', rule: 'all', enabled: true });
-});
-$('#hRules').addEventListener('change', (e) => {
-  const t = e.target; if (!t.dataset.rule) return;
-  harnessCall({ action: 'rule', rule: t.dataset.rule, key: t.dataset.key, enabled: t.checked });
-});
-$('#hStartup').addEventListener('change', (e) => harnessCall({ action: 'startup', enabled: e.target.checked }));
+$('#hStartup').addEventListener('change', (e) => settingsCall({ action: 'startup', enabled: e.target.checked }));
 $('#hTune').addEventListener('change', async (e) => {
   const t = e.target; if (!t.dataset.tune) return;
-  const r = await harnessCall({ action: 'tuneup', id: t.dataset.tune, enabled: t.checked });
+  const r = await settingsCall({ action: 'switch', id: t.dataset.tune, enabled: t.checked });
   const msg = $('#tMsg'); msg.hidden = false;
   msg.textContent = r && !r.ok ? r.message : 'Saved. It applies to Claude Code sessions you start from now on, and your old setting is kept so switching it off puts it back.';
 });
@@ -1042,6 +1001,11 @@ async function loadReport() {
     const now = Date.parse(report.generated);
     if (F.range === '30' && !report.sessions.some((s) => now - Date.parse(s.end) <= 30 * 864e5)) setRange('all');
     renderReport();
+    if (report.building) {
+      const p = report.progress || {};
+      if (p.total) $('#repLead').textContent = `Reading your session history: ${p.done.toLocaleString()} of ${p.total.toLocaleString()} files. Mallow saves what he reads, so this is quick next time.`;
+      setTimeout(loadReport, 3000);
+    }
   } catch (e) {
     $('#repLead').textContent = 'Session history shows up here when Mallow is opened with its launcher.';
   }
@@ -1263,8 +1227,7 @@ async function start() {
   setInterval(() => { applyTheme(false); updateClock(); }, 20000);
   loadReport();
   setInterval(loadReport, 5 * 60 * 1000);
-  harnessCall();
-  setInterval(() => harnessCall(), 60 * 1000);
+  settingsCall();
   setTimeout(() => say(hasAlerts() ? 'Psst, something needs a look. Click me.' : pick(['Hi! I\'m Mallow.', 'Hello again!', 'Ready when you are.']), 2600), 600);
 }
 start();

@@ -1,0 +1,102 @@
+import json
+import unittest
+
+from mallow import plugin_state as P
+
+
+def body(**kw):
+    b = {"v": 1, "session": "s1", "state": "working", "cwd": "/w/app", "title": "Fix login",
+         "activity": "running npm test", "activityKind": "bash", "model": "claude-opus-5-5",
+         "context": {"tokens": 120000, "window": 1000000, "percent": 12},
+         "cache": {"lastTurnEnd": 1796140000000, "ttlSeconds": 3600, "hitRate": 0.94},
+         "limits": [{"kind": "five_hour", "percent": 23, "resetsAt": "2026-12-01T20:00:00Z"}],
+         "subagents": [{"id": "toolu_1", "type": "Explore", "label": "find the parser"}], "sent": 1}
+    b.update(kw)
+    return b
+
+
+class Validate(unittest.TestCase):
+    def test_good_report(self):
+        r, err = P.validate(body())
+        self.assertEqual(err, None)
+        self.assertEqual(r["state"], "working")
+        self.assertEqual(r["context"], {"tokens": 120000, "window": 1000000, "percent": 12})
+        self.assertEqual(r["subagents"], [{"id": "toolu_1", "type": "Explore", "label": "find the parser"}])
+        self.assertEqual(r["activityKind"], "bash")
+
+    def test_refuses_missing_or_wrong_basics(self):
+        for bad in ({}, body(v=2), body(session=""), body(session=5), body(state="dancing"), [1, 2]):
+            r, err = P.validate(bad)
+            self.assertIsNone(r)
+            self.assertTrue(err)
+
+    def test_cleans_odd_fields(self):
+        r, _ = P.validate(body(title="x" * 999, context="lots", limits=[{"kind": "seven_day", "percent": 140},
+                                                                     {"kind": "five_hour", "percent": "high"}],
+                               subagents="many", evil={"a": 1}, cache={"ttlSeconds": True}))
+        self.assertEqual(len(r["title"]), 200)
+        self.assertEqual(r["context"], {"tokens": 0, "window": 0, "percent": None})
+        self.assertEqual(r["limits"], [{"kind": "seven_day", "percent": 100.0, "resetsAt": None}])
+        self.assertEqual(r["subagents"], [])
+        self.assertNotIn("evil", r)
+        self.assertEqual(r["cache"]["ttlSeconds"], 0)
+
+    def test_hostile_numbers_never_raise_and_stay_valid_json(self):
+        huge = 10 ** 400
+        for bad in (body(context={"tokens": float("inf"), "window": float("nan")}),
+                    body(costUsd=float("nan")),
+                    body(limits=[{"kind": "five_hour", "percent": huge}]),
+                    body(cache={"lastTurnEnd": float("inf"), "ttlSeconds": huge, "hitRate": float("nan")}),
+                    body(context={"tokens": huge, "window": -5}),
+                    body(sent=float("inf"))):
+            r, err = P.validate(bad)
+            if r is not None:
+                json.dumps(r, allow_nan=False)
+        r, _ = P.validate(body(context={"tokens": float("inf")}, costUsd=float("nan"),
+                               cache={"lastTurnEnd": float("inf"), "ttlSeconds": 10 ** 9}))
+        self.assertEqual(r["context"]["tokens"], 0)
+        self.assertIsNone(r["costUsd"])
+        self.assertIsNone(r["cache"]["lastTurnEnd"])
+        self.assertEqual(r["cache"]["ttlSeconds"], 86400)
+        r, _ = P.validate(body(limits=[{"kind": "five_hour", "percent": 10 ** 400}]))
+        self.assertEqual(r["limits"], [])
+        r, _ = P.validate(body(context={"tokens": 10 ** 20}))
+        self.assertEqual(r["context"]["tokens"], 10 ** 9)
+
+    def test_never_raises_on_anything(self):
+        for junk in (None, 5, "x", [], {"v": 1, "session": "s", "state": "working", "subagents": [{"id": 5}],
+                                         "limits": [None, {"kind": "k", "percent": [1]}]}):
+            P.validate(junk)
+
+
+class Store(unittest.TestCase):
+    def setUp(self):
+        self.now = 1000.0
+        self.store = P.PluginReports(clock=lambda: self.now)
+
+    def test_fresh_reports_and_staleness(self):
+        self.assertEqual(self.store.accept(body()), (True, ""))
+        self.assertIn("s1", self.store.fresh())
+        self.now += 46
+        self.assertEqual(self.store.fresh(), {})
+
+    def test_changed_only_moves_when_state_or_activity_changes(self):
+        self.store.accept(body())
+        self.now += 15
+        self.store.accept(body())                                   # heartbeat
+        self.assertEqual(self.store.fresh()["s1"]["changed"], 1000.0)
+        self.assertEqual(self.store.fresh()["s1"]["received"], 1015.0)
+        self.now += 5
+        self.store.accept(body(state="needs_ok", waitReason="Bash wants approval"))
+        self.assertEqual(self.store.fresh()["s1"]["changed"], 1020.0)
+
+    def test_latest_limits_come_from_the_newest_report(self):
+        self.store.accept(body(session="a", limits=[{"kind": "five_hour", "percent": 10}]))
+        self.now += 1
+        self.store.accept(body(session="b", limits=[{"kind": "five_hour", "percent": 30}]))
+        self.assertEqual(self.store.latest_limits()[0]["percent"], 30.0)
+
+    def test_rejects_bad_reports(self):
+        ok, err = self.store.accept(body(state="nope"))
+        self.assertFalse(ok)
+        self.assertEqual(self.store.fresh(), {})
