@@ -1,52 +1,65 @@
-// Mallow's session state: the values the side pane draws from.
+// Mallow's plugin state: what the status line, the reports and the pane draw from.
 
-export type Mode = 'idle' | 'work' | 'turn' | 'sleep' | 'alert' | 'eat' | 'dance' | 'pet'
+export type ActivityKind = 'edit' | 'read' | 'bash' | 'web' | 'agent' | 'plan' | 'think' | 'other'
 
-export type Activity = { kind: string; label: string }
+export type Activity = { kind: ActivityKind; label: string }
 
-export type Scene = { mode: Mode; busy: boolean; activity: Activity | null; at: number; bug: boolean; nonce: number }
+/** A session's state, in the words of the app's protocol (spec 5.1). */
+export type LiveState = 'working' | 'needs_ok' | 'your_turn' | 'idle' | 'ended'
 
-export type Baby = { id: string; agentId: string | null; role: string; label: string; fur: string }
+export type Subagent = { id: string; type: string; label: string }
 
-export type RateWindow = { kind: string; pct: number; resetsAt: string | null }
+/** What state.ts knows about the session. Times are `$.clock.now()` milliseconds. */
+export type Snapshot = {
+  state: LiveState
+  activity: Activity | null
+  waitReason: string | null
+  /** The tool a permission prompt is for, when known: that call finishing means it was answered. */
+  waitTool: string | null
+  /** The helper a permission prompt is for (null: the main conversation). */
+  waitAgent: string | null
+  /** Where the session returns to when the wait ends. */
+  waitBack: 'working' | 'your_turn' | 'idle'
+  subagents: Subagent[]
+  /** When the state, the activity or the wait reason last changed. */
+  changedAt: number
+  /** When something last happened in the main conversation. */
+  activeAt: number
+  turnEndedAt: number | null
+}
 
-export type Meter = {
+export type Limit = { kind: string; percent: number; resetsAt: string | null }
+
+/** The session's meters: from `$.session.usage()`, `session.measure` and each turn's usage. */
+export type Meters = {
   model: string
   ctxTokens: number
   ctxWindow: number
-  ctxPct: number
-  hit: number | null
-  rates: RateWindow[]
-  usd: number | null
-  lastEnd: number | null
-  ttl: number
+  ctxPct: number | null
+  hitRate: number | null
+  ttlSeconds: number
+  /** True once a turn said which cache lifetime it wrote, so the guess from the plan stops. */
+  ttlFromTurn: boolean
+  limits: Limit[]
+  costUsd: number | null
+  /** The last tick's time: the pane redraws on it, so countdowns move. */
   now: number
 }
 
-export type FileRow = { path: string; abs: string; status: string; add: number; del: number }
-
-export type Alert = { id: string; title: string; detail: string }
-
 export type Theme = 'auto' | 'day' | 'night' | 'knight'
 
-export type Prefs = { theme: Theme; outfit: string; sound: boolean; files: boolean }
+export type Style = { theme: Theme; outfit: string }
 
-export type Journal = { turns: number; edits: number; commands: number; fixes: number }
-
-export type Pet = { mood: number; energy: number; streak: number; lastDay: string; fedAt: number }
+/** Which picture of Mallow: one per state, asleep after a long idle. */
+export type Pose = 'idle' | 'work' | 'alert' | 'turn' | 'sleep'
 
 declare module 'claude-code' {
   interface PluginState {
     mallow: {
-      scene: Scene
-      crew: Baby[]
-      meter: Meter
-      files: FileRow[]
-      alerts: Alert[]
-      seen: string[]
-      prefs: Prefs
-      journal: Journal
-      pet: Pet
+      live: Snapshot
+      meters: Meters
+      style: Style
+      /** The running desktop app's address, or null. */
       app: string | null
     }
   }

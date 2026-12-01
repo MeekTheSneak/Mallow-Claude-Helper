@@ -16,7 +16,7 @@ from PIL import Image
 
 SRC = Path(sys.argv[1])
 SRC2 = Path(sys.argv[2]) if len(sys.argv) > 2 else None
-OUT = Path(__file__).resolve().parent.parent / "web" / "sprites"
+OUT = Path(__file__).resolve().parent.parent / "mallow" / "web" / "sprites"
 OUT.mkdir(parents=True, exist_ok=True)
 manifest = {a["file"]: a for a in json.loads((SRC / "asset-manifest.json").read_text())["assets"]}
 meta = {}
