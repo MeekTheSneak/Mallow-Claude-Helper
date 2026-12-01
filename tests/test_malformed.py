@@ -1,4 +1,6 @@
 """One odd transcript line must not stall History or break the live view."""
+import contextlib
+import io
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -172,7 +174,7 @@ class Malformed(Sandbox):
                 raise RuntimeError("boom")
             return real(path)
         ix = history.HistoryIndex(self.projects, self.home / ".mallow" / "index.json")
-        with mock.patch.object(history, "parse_file", flaky):
+        with mock.patch.object(history, "parse_file", flaky), contextlib.redirect_stdout(io.StringIO()):
             self.assertTrue(ix.refresh())
             self.assertIn("good", {s["id"] for s in ix.report()["sessions"]})
             self.assertNotIn("c0", {s["id"] for s in ix.report()["sessions"]})
@@ -189,7 +191,7 @@ class Malformed(Sandbox):
                 raise RuntimeError("boom")
             return real(s)
         ix = history.HistoryIndex(self.projects, self.home / ".mallow" / "index.json")
-        with mock.patch.object(history, "analyze", flaky):
+        with mock.patch.object(history, "analyze", flaky), contextlib.redirect_stdout(io.StringIO()):
             self.assertTrue(ix.refresh())
         ids = {s["id"] for s in ix.report()["sessions"]}
         self.assertIn("good", ids)
@@ -207,7 +209,7 @@ class Malformed(Sandbox):
             if f.sid == "c0":
                 raise RuntimeError("boom")
             return real(f, n)
-        with mock.patch.object(w, "_from_transcript", flaky):
+        with mock.patch.object(w, "_from_transcript", flaky), contextlib.redirect_stderr(io.StringIO()):
             ids = {r["id"] for r in w.records(now)}
         self.assertIn("good", ids)
         self.assertNotIn("c0", ids)

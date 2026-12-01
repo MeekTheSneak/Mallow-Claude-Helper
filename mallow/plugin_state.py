@@ -40,9 +40,17 @@ def _list(v, n):
     return v[:n] if isinstance(v, list) else []
 
 
-def _older(sent, prev_sent):
-    """True when a report says it was sent before the one already kept (both must say when)."""
-    return sent is not None and prev_sent is not None and sent < prev_sent
+REORDER_MS = 5000           # a report sent this much (or less) before the kept one is a late arrival
+FUTURE_MS = 60000           # a kept report claiming to be sent further ahead than this has a bad clock
+
+
+def _older(sent, prev_sent, now_ms):
+    """True for a genuinely reordered report: sent a little before the kept one (both say when).
+
+    A far older `sent` is a restart or a clock step, and a kept `sent` far ahead of server time is not trusted."""
+    if sent is None or prev_sent is None or prev_sent > now_ms + FUTURE_MS:
+        return False
+    return 0 < prev_sent - sent <= REORDER_MS
 
 
 def validate(body):
@@ -95,7 +103,7 @@ class PluginReports:
         now = self.clock()
         with self.lock:
             prev = self.latest.get(report["session"])
-            if prev is not None and _older(report["sent"], prev["sent"]):
+            if prev is not None and _older(report["sent"], prev["sent"], now * 1000):
                 return True, ""                       # an earlier report that arrived late: keep the newer
             same = prev is not None and (prev["state"], prev["activity"]) == (report["state"], report["activity"])
             report["received"] = now

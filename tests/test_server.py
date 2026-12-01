@@ -1,4 +1,6 @@
+import contextlib
 import http.client
+import io
 import json
 import socket
 import threading
@@ -125,7 +127,8 @@ class Server(Sandbox):
         def boom(body):
             raise RuntimeError("x")
         self.app.reports.accept = boom
-        code, js, _ = self.req("POST", "/api/plugin/state", {"v": 1})
+        with contextlib.redirect_stderr(io.StringIO()):
+            code, js, _ = self.req("POST", "/api/plugin/state", {"v": 1})
         self.assertEqual((code, js), (500, {"ok": False, "error": "internal error"}))
 
     def test_string_false_does_not_turn_a_switch_on(self):
@@ -135,6 +138,26 @@ class Server(Sandbox):
 
 
 class SlowClients(Sandbox):
+    def test_a_stalled_oversized_client_is_let_go_quietly(self):
+        alerts, reports = AlertBook(), PluginReports()
+        app = App(Watcher(self.projects, alerts, reports), HistoryIndex(self.projects), reports, alerts)
+        with mock.patch.object(server, "REQUEST_TIMEOUT", 0.5):
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+        app.port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                with socket.create_connection(("127.0.0.1", app.port), timeout=5) as s:
+                    s.sendall((f"POST /api/plugin/state HTTP/1.1\r\nHost: 127.0.0.1:{app.port}\r\n"
+                               "X-Mallow: 1\r\nContent-Length: 50000\r\n\r\n{").encode())
+                    s.recv(4096)
+                time.sleep(0.2)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(err.getvalue(), "")
+
     def test_the_handler_has_a_request_timeout(self):
         self.assertEqual(make_handler(object()).timeout, 15)
 

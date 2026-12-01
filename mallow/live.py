@@ -133,13 +133,14 @@ class Watcher:
         self.alerts.add(lf.sid, kind, hit[0], hit[1], at=rec_ts.timestamp())
         self.emit(lf, rec_ts, "incident", kind=kind)
 
-    def _log_once(self, where, exc):
+    def _log_once(self, where, exc, source=""):
         """Say once per kind of problem that something was skipped; the rest are skipped quietly."""
         key = (where, type(exc).__name__)
         if key in self._logged:
             return
         self._logged.add(key)
-        print(f"mallow: skipped a {where} ({type(exc).__name__}: {exc}); later ones like it are skipped quietly",
+        at = f" in {source}" if source else ""
+        print(f"mallow: skipped a {where}{at} ({type(exc).__name__}: {exc}); later ones like it are skipped quietly",
               file=sys.stderr)
 
     # -- scanning --
@@ -221,13 +222,13 @@ class Watcher:
                 try:
                     rec = json.loads(raw.decode("utf-8", errors="replace"))
                 except ValueError as e:
-                    self._log_once("transcript line", e)
+                    self._log_once("transcript line", e, os.path.basename(lf.path))
                     continue
                 if isinstance(rec, dict):
                     try:
                         self._process(lf, rec)
                     except Exception as e:               # one odd line must not stop the rest
-                        self._log_once("transcript record", e)
+                        self._log_once("transcript record", e, os.path.basename(lf.path))
                         continue
 
     def _process(self, lf, rec):
@@ -385,7 +386,7 @@ class Watcher:
                 try:
                     out[f.sid] = self._from_transcript(f, now)
                 except Exception as e:
-                    self._log_once("session record", e)
+                    self._log_once("session record", e, f.sid)
                     continue
         for sid, rep in fresh.items():
             if rep["state"] == "ended":
@@ -531,7 +532,7 @@ class Watcher:
             for other in active:                       # other sessions working at the same time
                 if other is focus or other["state"] != "working":
                     continue
-                agents.append({"id": other["id"][:10], "kind": "thread", "role": "thread", "type": "thread",
+                agents.append({"id": _short_id(other["id"]), "kind": "thread", "role": "thread", "type": "thread",
                                "label": (other["activity"] or {}).get("label") or other["title"][:40]})
         with self.lock:
             events = [e for e in self.events if e["seq"] > since]

@@ -344,6 +344,7 @@ class Live(Sandbox):
         with contextlib.redirect_stderr(err):
             self.w.scan(self.now)
         self.assertEqual(err.getvalue().count("skipped a transcript line"), 1)
+        self.assertIn("s1.jsonl", err.getvalue())
 
     def test_a_record_that_fails_is_logged_once(self):
         t = self.t()
@@ -356,3 +357,13 @@ class Live(Sandbox):
             self.w.records(self.now)
             self.w.records(self.now)
         self.assertEqual(err.getvalue().count("skipped a session record"), 1)
+        self.assertIn("s1", err.getvalue())
+
+    def test_thread_agents_of_sessions_with_a_shared_prefix_stay_apart(self):
+        for sid in ("session-shared-A", "session-shared-B"):
+            self.reports.accept(report(sid, "working", activity="busy"))
+        threads = [a["id"] for a in self.w.snapshot(0, None, self.now)["agents"] if a["kind"] == "thread"]
+        self.assertEqual(len(threads), 1)                   # one is the focus, the other is its thread
+        self.reports.accept(report("session-shared-C", "working", activity="busy"))
+        threads = [a["id"] for a in self.w.snapshot(0, None, self.now)["agents"] if a["kind"] == "thread"]
+        self.assertEqual(len(set(threads)), 2)

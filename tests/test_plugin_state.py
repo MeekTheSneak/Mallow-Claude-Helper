@@ -128,3 +128,23 @@ class Store(unittest.TestCase):
         self.now += 60
         self.assertEqual(self.store.fresh(), {})
         self.assertEqual(self.store.recent()["s1"]["state"], "ended")
+
+    def test_only_a_slightly_older_report_is_a_late_arrival(self):
+        self.store.accept(body(state="working", sent=10_000))
+        self.store.accept(body(state="your_turn", sent=9_000))              # within 5 s: reordered
+        self.assertEqual(self.store.fresh()["s1"]["state"], "working")
+        self.store.accept(body(state="working", sent=100_000))
+        self.store.accept(body(state="needs_ok", sent=1_000))               # 99 s earlier: a restart
+        self.assertEqual(self.store.fresh()["s1"]["state"], "needs_ok")
+
+    def test_a_kept_sent_far_in_the_future_blocks_nothing(self):
+        self.store.accept(body(state="working", sent=1e15))
+        self.store.accept(body(state="your_turn", sent=self.now * 1000))
+        self.assertEqual(self.store.fresh()["s1"]["state"], "your_turn")
+
+    def test_a_missing_sent_is_accepted(self):
+        self.store.accept(body(state="working", sent=10_000))
+        self.store.accept(body(state="your_turn", sent=None))
+        self.assertEqual(self.store.fresh()["s1"]["state"], "your_turn")
+        self.store.accept(body(state="needs_ok", sent=9_000))
+        self.assertEqual(self.store.fresh()["s1"]["state"], "needs_ok")

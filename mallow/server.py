@@ -76,7 +76,10 @@ def make_handler(app):
                 return None, 400
             if length < 0 or length > limit:
                 if 0 < length <= 1_000_000:            # read it anyway, so the refusal isn't lost to a reset
-                    self.rfile.read(length)
+                    try:
+                        self.rfile.read(length)
+                    except OSError:                    # a stalled client: stop waiting, say nothing
+                        pass
                 return None, 413
             try:
                 data = json.loads(self.rfile.read(length) or b"{}")
