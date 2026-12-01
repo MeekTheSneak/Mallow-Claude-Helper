@@ -186,7 +186,11 @@ class HistoryIndex:
         if not isinstance(data, dict) or data.get("version") != INDEX_VERSION or data.get("root") != str(self.root):
             return
         if isinstance(data.get("files"), dict) and isinstance(data.get("sessions"), dict):
-            self.files, self.sessions, self.generated = data["files"], data["sessions"], data.get("generated")
+            files = {p: m for p, m in data["files"].items()
+                     if isinstance(m, dict) and isinstance(m.get("sids"), list) and all(isinstance(x, str) for x in m["sids"])}
+            sessions = {sid: e for sid, e in data["sessions"].items()
+                        if isinstance(e, dict) and isinstance(e.get("a"), dict) and e["a"].get("end")}
+            self.files, self.sessions, self.generated = files, sessions, data.get("generated")
 
     def _save(self):
         with self.lock:
@@ -196,6 +200,15 @@ class HistoryIndex:
                 paths.write_json_atomic(self.index_path, data)
             except OSError:
                 pass
+
+    @staticmethod
+    def _parse(path):
+        """parse_file, but a file that raises counts as holding no sessions (it is tried again once it changes)."""
+        try:
+            return parse_file(Path(path))
+        except Exception as e:
+            print(f"History: skipped {path}: {e!r}")
+            return {}
 
     def _scan(self):
         found = {}
@@ -228,7 +241,7 @@ class HistoryIndex:
                 self.progress = {"done": 0, "total": len(changed)}
             parsed = {}
             for i, p in enumerate(changed):            # outside the lock: the page keeps the last good report
-                parsed[p] = parse_file(Path(p))
+                parsed[p] = self._parse(p)
                 affected.update(parsed[p])
                 with self.lock:
                     self.progress = {"done": i + 1, "total": len(changed)}
@@ -249,11 +262,15 @@ class HistoryIndex:
                 pieces = []
                 for p in sorted(holders.get(sid, [])):
                     if p not in cache:
-                        cache[p] = parse_file(Path(p))
+                        cache[p] = self._parse(p)
                     if sid in cache[p]:
                         pieces.append(cache[p][sid])
-                merged = merge_pieces(sid, pieces) if pieces else None
-                a = analyze(merged) if merged and merged.calls else None
+                try:
+                    merged = merge_pieces(sid, pieces) if pieces else None
+                    a = analyze(merged) if merged and merged.calls else None
+                except Exception as e:                # one bad session is left out, the rest still save
+                    print(f"History: skipped session {sid}: {e!r}")
+                    a = None
                 results[sid] = (sorted(holders.get(sid, [])), a)
             with self.lock:
                 for sid, (files, a) in results.items():

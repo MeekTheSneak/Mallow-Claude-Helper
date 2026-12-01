@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 CHARS_PER_TOKEN = 4
@@ -19,20 +20,33 @@ def is_scratch(path: str) -> bool:
     return any(part in p for part in SCRATCH_PARTS)
 
 
+def _count(v) -> int:
+    """A token count from a transcript: a non-negative finite number, else 0."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+        return 0
+    return int(v)
+
+
 def usage_parts(usage: dict) -> dict:
     """One API call's token counts, with cache writes split by lifetime (5 minutes or 1 hour)."""
-    cc = usage.get("cache_creation") or {}
-    cw_total = usage.get("cache_creation_input_tokens", 0) or 0
-    cw1h = cc.get("ephemeral_1h_input_tokens", 0) or 0
-    cw5 = cc.get("ephemeral_5m_input_tokens", cw_total - cw1h) or 0
-    return {"in": usage.get("input_tokens", 0) or 0, "cw5": cw5, "cw1h": cw1h,
-            "cr": usage.get("cache_read_input_tokens", 0) or 0, "out": usage.get("output_tokens", 0) or 0}
+    usage = usage if isinstance(usage, dict) else {}
+    cc = usage.get("cache_creation")
+    cc = cc if isinstance(cc, dict) else {}
+    cw_total = _count(usage.get("cache_creation_input_tokens"))
+    cw1h = _count(cc.get("ephemeral_1h_input_tokens"))
+    cw5 = _count(cc["ephemeral_5m_input_tokens"]) if "ephemeral_5m_input_tokens" in cc else max(0, cw_total - cw1h)
+    return {"in": _count(usage.get("input_tokens")), "cw5": cw5, "cw1h": cw1h,
+            "cr": _count(usage.get("cache_read_input_tokens")), "out": _count(usage.get("output_tokens"))}
+
+
+def _str(v, default=""):
+    return v if isinstance(v, str) else default
 
 
 def note_read_or_edit(s, name: str, inp: dict) -> None:
     """Counts full reads of a file with no edit to it in between; s.reads keeps the longest such run."""
     fp = inp.get("file_path") or inp.get("notebook_path")
-    if not fp:
+    if not fp or not isinstance(fp, str):
         return
     if name in EDIT_TOOLS:
         s.read_streak[fp] = 0
@@ -41,11 +55,16 @@ def note_read_or_edit(s, name: str, inp: dict) -> None:
         s.reads[fp] = max(s.reads[fp], s.read_streak[fp])
 
 def parse_ts(s):
-    if not s:
+    """An ISO timestamp as an aware datetime (no zone means UTC), or None for anything else."""
+    if not s or not isinstance(s, str):
         return None
     try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00"))
-    except ValueError:
+        t = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=timezone.utc)
+        t.timestamp()                                   # years at the edge of the range fail here
+        return t
+    except (ValueError, OverflowError, OSError):
         return None
 
 
@@ -68,7 +87,7 @@ def text_len(content):
         for block in content:
             if isinstance(block, dict):
                 if block.get("type") == "text":
-                    total += len(block.get("text", ""))
+                    total += len(_str(block.get("text")))
                 elif block.get("type") == "image":
                     total += 6_000
     return total
@@ -84,7 +103,7 @@ def tool_target(inp):
 
 
 def short_path(p):
-    p = p.replace("\\", "/")
+    p = str(p).replace("\\", "/")
     parts = [x for x in p.split("/") if x]
     return "/".join(parts[-2:]) if len(parts) > 1 else (parts[0] if parts else p)
 
@@ -95,7 +114,8 @@ def activity_for(name, inp):
     if name in EDIT_TOOLS:
         return "edit", f"edit {short_path(inp.get('file_path') or inp.get('notebook_path') or '')}".strip()
     if name in ("Bash", "PowerShell"):
-        cmd = (inp.get("command") or "").strip().splitlines()[0] if inp.get("command") else ""
+        lines = str(inp.get("command") or "").strip().splitlines()
+        cmd = lines[0] if lines else ""
         return "bash", f"run {cmd[:48]}".strip()
     if name in ("Read",):
         return "read", f"read {short_path(inp.get('file_path') or '')}".strip()
@@ -200,19 +220,19 @@ def parse_file(path):
                 continue
             if not isinstance(rec, dict):
                 continue
-            sid = rec.get("sessionId") or path.stem
+            sid = _str(rec.get("sessionId")) or path.stem
             s = sessions.get(sid)
             if s is None:
                 s = sessions[sid] = Session(sid)
             ts = parse_ts(rec.get("timestamp"))
             s.touch(ts)
-            if rec.get("cwd") and not s.cwd:
+            if rec.get("cwd") and not s.cwd and isinstance(rec["cwd"], str):
                 s.cwd = rec["cwd"]
-            if rec.get("gitBranch") and not s.branch:
+            if rec.get("gitBranch") and not s.branch and isinstance(rec["gitBranch"], str):
                 s.branch = rec["gitBranch"]
             sub = is_sub_file or bool(rec.get("isSidechain"))
             rtype = rec.get("type")
-            if rtype == "summary" and rec.get("summary"):
+            if rtype == "summary" and rec.get("summary") and isinstance(rec["summary"], str):
                 s.summary = rec["summary"]
                 continue
             if rec.get("isCompactSummary") or (rtype == "system" and rec.get("subtype") == "compact_boundary"):
@@ -224,20 +244,21 @@ def parse_file(path):
                 continue
             content = msg.get("content")
             if rtype == "assistant":
-                key = (msg.get("id"), rec.get("requestId"))
+                key = (_str(msg.get("id"), None), _str(rec.get("requestId"), None))
                 usage = msg.get("usage") or {}
                 if key not in seen_msgs and usage and key != (None, None):
                     seen_msgs.add(key)
-                    s.calls.append({"key": key, "ts": ts, "model": msg.get("model") or "unknown", "sub": sub,
+                    s.calls.append({"key": key, "ts": ts, "model": _str(msg.get("model")) or "unknown", "sub": sub,
                                     **usage_parts(usage)})
                 if isinstance(content, list):
                     for b in content:
                         if isinstance(b, dict) and b.get("type") == "tool_use":
-                            name = b.get("name", "?")
+                            name = _str(b.get("name"), None) or str(b.get("name") or "?")
                             inp = b.get("input") or {}
-                            s.tools[b.get("id")] = (name, tool_target(inp), sub)
+                            tid = _str(b.get("id"), None)
+                            s.tools[tid] = (name, tool_target(inp), sub)
                             if isinstance(inp, dict):
-                                s.tinfo[b.get("id")] = {"ranged": bool(inp.get("offset") or inp.get("limit")), "cmd": str(inp.get("command") or "")[:300],
+                                s.tinfo[tid] = {"ranged": bool(inp.get("offset") or inp.get("limit")), "cmd": str(inp.get("command") or "")[:300],
                                                           "bg": bool(inp.get("run_in_background"))}
                             s.tool_counts[name] += 1
                             if not sub and isinstance(inp, dict):
@@ -253,10 +274,11 @@ def parse_file(path):
                         if not isinstance(b, dict):
                             continue
                         if b.get("type") == "tool_result":
-                            s.results.append((b.get("tool_use_id"), text_len(b.get("content")), ts, sub))
-                            s.rmeta[b.get("tool_use_id")] = {"lines": text_lines(b.get("content")), "err": bool(b.get("is_error"))}
+                            tid = _str(b.get("tool_use_id"), None)
+                            s.results.append((tid, text_len(b.get("content")), ts, sub))
+                            s.rmeta[tid] = {"lines": text_lines(b.get("content")), "err": bool(b.get("is_error"))}
                         elif b.get("type") == "text" and not sub and not rec.get("isMeta"):
-                            t = b.get("text", "").strip()
+                            t = _str(b.get("text")).strip()
                             if is_prompt_text(t):
                                 s.prompts += 1
                                 if not s.title:

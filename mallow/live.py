@@ -37,7 +37,7 @@ class LiveFile:
         self.partial = b""
         self.skip_partial = False
         self.mtime = 0.0
-        self.sid = None
+        self.sid = parent_sid if is_sub else Path(path).stem   # the file's own session, whatever its lines say
         self.cwd = None
         self.branch = None
         self.title = None
@@ -207,18 +207,21 @@ class Watcher:
                 except ValueError:
                     continue
                 if isinstance(rec, dict):
-                    self._process(lf, rec)
+                    try:
+                        self._process(lf, rec)
+                    except Exception:                    # one odd line must not stop the rest
+                        continue
 
     def _process(self, lf, rec):
         ts = parse_ts(rec.get("timestamp"))
         if ts:
             lf.last_ts = ts
             lf.first_ts = lf.first_ts or ts
-        lf.sid = lf.sid or rec.get("sessionId")
-        lf.cwd = lf.cwd or rec.get("cwd")
-        lf.branch = lf.branch or rec.get("gitBranch")
+        cwd, branch = rec.get("cwd"), rec.get("gitBranch")
+        lf.cwd = lf.cwd or (cwd if isinstance(cwd, str) else None)
+        lf.branch = lf.branch or (branch if isinstance(branch, str) else None)
         rtype = rec.get("type")
-        if rtype == "summary" and rec.get("summary"):
+        if rtype == "summary" and rec.get("summary") and isinstance(rec["summary"], str):
             lf.summary = rec["summary"]
             return
         if rec.get("isCompactSummary") or (rtype == "system" and rec.get("subtype") == "compact_boundary"):
@@ -233,7 +236,9 @@ class Watcher:
             self._assistant(lf, rec, ts, msg, side)
 
     def _prompt_text(self, lf, rec, ts, text, side):
-        t = (text or "").strip()
+        if not isinstance(text, str):
+            return
+        t = text.strip()
         if t.startswith("[Request interrupted"):
             lf.pending.clear()
             lf.last_kind = "interrupted"
@@ -259,7 +264,8 @@ class Watcher:
                 self._tool_result(lf, ts, b, side)
 
     def _tool_result(self, lf, ts, b, side):
-        info = lf.pending.pop(b.get("tool_use_id"), None)
+        tid = b.get("tool_use_id")
+        info = lf.pending.pop(tid if isinstance(tid, str) else None, None)
         lf.last_kind = "tool_result"
         if not info:
             return
@@ -287,14 +293,16 @@ class Watcher:
 
     def _assistant(self, lf, rec, ts, msg, side):
         usage = msg.get("usage") or {}
-        key = (msg.get("id"), rec.get("requestId"))
+        mid, rid = msg.get("id"), rec.get("requestId")
+        key = (mid if isinstance(mid, str) else None, rid if isinstance(rid, str) else None)
         if usage and key != (None, None) and key not in lf.seen:
             lf.seen.add(key)
             u = usage_parts(usage)
             if u["cw1h"]:
                 lf.ttl_1h = True
             if not side or lf.is_sub:
-                lf.last_call = {"ts": ts, "model": msg.get("model") or "", "in": u["in"],
+                model = msg.get("model")
+                lf.last_call = {"ts": ts, "model": model if isinstance(model, str) else "", "in": u["in"],
                                 "cw": u["cw5"] + u["cw1h"], "cr": u["cr"]}
         had_tool = False
         content = msg.get("content")
@@ -303,14 +311,16 @@ class Watcher:
                 if not (isinstance(b, dict) and b.get("type") == "tool_use"):
                     continue
                 had_tool = True
-                name = b.get("name", "?")
+                name = b.get("name") if isinstance(b.get("name"), str) else str(b.get("name") or "?")
                 inp = b.get("input") or {}
+                tid = b.get("id") if isinstance(b.get("id"), str) else None
                 kind, label = activity_for(name, inp)
                 self.tool_seq += 1
-                lf.pending[b.get("id")] = {"name": name, "kind": kind, "label": label, "seq": self.tool_seq,
+                lf.pending[tid] = {"name": name, "kind": kind, "label": label, "seq": self.tool_seq,
                                            "target": tool_target(inp), "ts": ts}
                 if name in AGENT_TOOLS and isinstance(inp, dict):
-                    lf.launches.append((ts, inp.get("subagent_type") or "", inp.get("description") or "", b.get("id")))
+                    st, desc = inp.get("subagent_type"), inp.get("description")
+                    lf.launches.append((ts, st if isinstance(st, str) else "", desc if isinstance(desc, str) else "", tid))
                 if not side:
                     self.emit(lf, ts, "tool", kind=kind, label=label)
         stop = msg.get("stop_reason")
@@ -334,6 +344,8 @@ class Watcher:
         for r in self.records(now):
             if r["at"] < self.start - 2:
                 continue
+            if not r["ctxKnown"]:
+                continue                                  # a guessed window would warn 1M sessions at 160k
             hit = self.ctx_watch.setdefault(r["id"], A.ContextWatch()).check(r["ctx"], r["ctxWindow"])
             if hit:
                 self.alerts.add(r["id"], "context", hit[0], hit[1], at=now)
@@ -352,7 +364,10 @@ class Watcher:
                     continue
                 if f.sid in out and out[f.sid]["at"] >= f.active_at():
                     continue                             # a session with two main files: keep the newer
-                out[f.sid] = self._from_transcript(f, now)
+                try:
+                    out[f.sid] = self._from_transcript(f, now)
+                except Exception:
+                    continue
         for sid, rep in fresh.items():
             if rep["state"] == "ended":
                 out.pop(sid, None)
@@ -381,7 +396,7 @@ class Watcher:
             "quiet": st == "working" and now - f.active_at() > 20
                      and any(i["name"] not in AGENT_TOOLS for i in f.pending.values()),
             "turnStart": f.turn_start.timestamp() if f.turn_start else None,
-            "model": pretty_model(model), "ctx": ctx_tokens,
+            "model": pretty_model(model), "ctx": ctx_tokens, "ctxKnown": ctx_tokens > 200_000,
             "ctxWindow": 1_000_000 if ("1m" in model.lower() or ctx_tokens > 200_000) else 200_000,
             "cacheExpires": (lc["ts"].timestamp() + ttl) if lc and lc["ts"] else None, "cacheTtl": ttl,
             "subagents": self._subagents(f, now),
@@ -473,6 +488,7 @@ class Watcher:
             "quiet": state == "needs_ok",
             "model": pretty_model(rep["model"]) if rep["model"] else r["model"],
             "ctx": rep["context"]["tokens"] or r["ctx"], "ctxWindow": rep["context"]["window"] or r["ctxWindow"],
+            "ctxKnown": bool(rep["context"]["window"]),
             "cacheExpires": (lte / 1000 + ttl) if lte else r["cacheExpires"], "cacheTtl": ttl,
             "subagents": [{"id": a["id"][:10], "role": role_for(a["type"]), "type": a["type"], "label": a["label"]}
                           for a in rep["subagents"]],

@@ -140,6 +140,44 @@ class Live(Sandbox):
         self.w.scan(self.now)
         self.assertEqual([a["kind"] for a in self.rec()["alerts"]], ["context"])
 
+    def test_transcript_only_session_gets_no_context_alert_from_a_guessed_window(self):
+        t = self.t()
+        t.prompt("go")
+        t.reply("ok", usage=t.usage(inp=5, cw=1000, cr=169_000))
+        t.write(self.projects / "-w" / "s1.jsonl")
+        self.w.scan(self.now)
+        r = self.rec()
+        self.assertEqual((r["source"], r["ctx"]), ("transcript", 170_005))
+        self.assertEqual(r["alerts"], [])
+
+    def test_transcript_over_200k_is_known_to_be_a_1m_window(self):
+        t = self.t()
+        t.prompt("go")
+        t.reply("ok", usage=t.usage(inp=5, cw=1000, cr=849_000))
+        t.write(self.projects / "-w" / "s1.jsonl")
+        self.w.scan(self.now)
+        r = self.rec()
+        self.assertEqual(r["ctxWindow"], 1_000_000)
+        self.assertEqual([a["kind"] for a in r["alerts"]], ["context"])      # 85% of a known 1M window
+
+    def test_record_is_keyed_by_the_file_not_by_copied_lines(self):
+        old = Transcript("old-id", "/w/app", start=datetime.now(timezone.utc) - timedelta(minutes=3))
+        old.prompt("copied from the session this one resumed")
+        old.reply("ok")
+        old.write(self.projects / "-w" / "new-id.jsonl")
+        t = self.t("new-id")
+        t.prompt("go")
+        t.tool("Agent", {"description": "find it", "subagent_type": "Explore"})
+        t.write(self.projects / "-w" / "new-id.jsonl")
+        sub = Transcript("new-id", "/w/app", start=datetime.now(timezone.utc) - timedelta(seconds=90))
+        sub.prompt("find it")
+        sub.tool("Grep", {"pattern": "parse"})
+        sub.write(self.projects / "-w" / "new-id" / "subagents" / "agent-1.jsonl")
+        self.w.scan(self.now)
+        ids = [r["id"] for r in self.w.records(self.now)]
+        self.assertEqual(ids, ["new-id"])
+        self.assertEqual(len(self.rec("new-id")["subagents"]), 1)
+
     def test_subagents_of_a_session(self):
         main = self.t()
         main.prompt("find it")
