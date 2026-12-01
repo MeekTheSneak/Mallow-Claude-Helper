@@ -1,0 +1,60 @@
+import json
+
+from helpers import Sandbox
+
+from mallow import migrate
+
+HOOK = {"matcher": "Read|Bash", "hooks": [{"type": "command",
+        "command": "C:/Users/X/Documents/Mallow/runtime/python/python.exe C:/Users/X/Documents/Mallow/harness.py"}]}
+
+
+class Migrate(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.settings = self.home / ".claude" / "settings.json"
+        self.state = self.home / ".mallow"
+        self.state.mkdir()
+
+    def old_files(self):
+        (self.state / "harness-rules.json").write_text("{}", encoding="utf-8")
+        (self.state / "harness-rules.before-pause.json").write_text("{}", encoding="utf-8")
+        (self.state / "harness-log.jsonl").write_text('{"kind": "read"}\n', encoding="utf-8")
+        (self.state / "out").mkdir()
+        (self.state / "out" / "1-npm-test.log").write_text("log", encoding="utf-8")
+
+    def test_full_cleanup_once_with_a_notice(self):
+        self.settings.write_text(json.dumps({"model": "opus", "hooks": {"PreToolUse": [HOOK]}}), encoding="utf-8")
+        self.old_files()
+        migrate.run()
+        self.assertEqual(json.loads(self.settings.read_text(encoding="utf-8")), {"model": "opus"})
+        backups = self.state / "backups"
+        for name in ("harness-rules.json", "harness-rules.before-pause.json", "harness-log.jsonl"):
+            self.assertTrue((backups / name).exists(), name)
+            self.assertFalse((self.state / name).exists(), name)
+        self.assertFalse((self.state / "out").exists())
+        notes = migrate.notices()
+        self.assertEqual(len(notes), 1)
+        self.assertIn("removed his old trims hook", notes[0]["text"])
+        self.settings.write_text(json.dumps({"hooks": {"PreToolUse": [HOOK]}}), encoding="utf-8")
+        migrate.run()                                            # never runs twice
+        self.assertIn("harness.py", self.settings.read_text(encoding="utf-8"))
+        migrate.ack(notes[0]["id"])
+        self.assertEqual(migrate.notices(), [])
+
+    def test_hook_already_gone_but_old_files_moved(self):
+        self.settings.write_text('{"model": "opus"}', encoding="utf-8")
+        self.old_files()
+        migrate.run()
+        self.assertEqual(self.settings.read_text(encoding="utf-8"), '{"model": "opus"}')
+        self.assertIn("wasn't in your Claude Code settings", migrate.notices()[0]["text"])
+
+    def test_fresh_install_has_no_notice(self):
+        migrate.run()
+        self.assertEqual(migrate.notices(), [])
+        self.assertIn(migrate.TRIMS, json.loads((self.state / "migrations.json").read_text(encoding="utf-8")))
+
+    def test_unreadable_settings_change_nothing_and_say_so(self):
+        self.settings.write_text("{nope", encoding="utf-8")
+        migrate.run()
+        self.assertEqual(self.settings.read_text(encoding="utf-8"), "{nope")
+        self.assertIn("couldn't read", migrate.notices()[0]["text"])
