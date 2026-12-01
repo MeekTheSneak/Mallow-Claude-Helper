@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { RETRY_MS, appFilePaths, buildReport, isMallowPing, newLink, portFrom, postReport } from '../hooks/report'
+import { FETCH_TIMEOUT_MS, RETRY_MS, appFilePaths, buildReport, isMallowPing, newLink, portFrom, postReport } from '../hooks/report'
 import { initial, reduce } from '../hooks/state'
 import {
   EMPTY_METERS, applyTurn, applyUsage, headline, limitToasts, meterRows, meterText, paneLines, shortTime, statusText,
@@ -15,10 +15,12 @@ const meters: Meters = {
   ttlSeconds: 3600, ttlFromTurn: true, now: NOW,
   limits: [{ kind: 'seven_day', percent: 41, resetsAt: '2026-12-03T15:00:00Z' }, { kind: 'five_hour', percent: 23, resetsAt: R1 }],
 }
-const snap = (patch: Partial<Snapshot>): Snapshot => ({ ...initial(NOW), ...patch })
+const snap = (patch: Partial<Snapshot>): Snapshot => ({ ...initial(NOW), activeAt: patch.turnEndedAt ?? NOW, ...patch })
 
 test('the status line, as the spec spells it', () => {
-  expect(statusText(snap({ state: 'working', turnEndedAt: NOW - 8 * MIN }), meters, NOW)).toBe('Mallow: working · ctx 34% · cache 52m · 5h 23%')
+  expect(statusText(snap({ state: 'working', turnEndedAt: NOW - 8 * MIN, activeAt: NOW - 8 * MIN }), meters, NOW)).toBe('Mallow: working · ctx 34% · cache 52m · 5h 23%')
+  // each request refreshes the cache: while working it counts from the latest activity, not the last turn's end
+  expect(statusText(snap({ state: 'working', turnEndedAt: NOW - 90 * MIN, activeAt: NOW - 2 * MIN }), meters, NOW)).toBe('Mallow: working · ctx 34% · cache 58m · 5h 23%')
   expect(statusText(snap({ state: 'needs_ok', waitReason: 'Bash wants approval' }), meters, NOW)).toBe('Mallow: needs your OK')
   expect(statusText(snap({ state: 'your_turn', turnEndedAt: NOW - 56 * MIN }), meters, NOW)).toBe('Mallow: your turn · cache 4m left · ctx 34% · 5h 23%')
   expect(statusText(snap({ state: 'your_turn', turnEndedAt: NOW - 70 * MIN }), meters, NOW)).toBe('Mallow: your turn · cache cold · ctx 34% · 5h 23%')
@@ -114,10 +116,26 @@ test('the report carries the protocol fields, cut to what the app keeps', () => 
       subagents: Array.from({ length: 50 }, (_, i) => ({ id: `${i}${long}`, type: long, label: long })) },
     meters: { ...meters, model: long, limits: Array.from({ length: 10 }, () => ({ kind: long, percent: 1, resetsAt: long })) },
   })
-  expect(JSON.stringify(huge).length).toBeLessThan(16 * 1024)
+  expect(bytes(huge)).toBeLessThanOrEqual(12_000)
   expect(huge.subagents).toHaveLength(20)
   const answered = reduce(s, { type: 'toolEnd', at: NOW, tool: 'Bash', id: 'x' })
   expect(buildReport({ session: 's', cwd: '', title: '', snap: answered, meters, now: NOW }).waitReason).toBeNull()
+})
+
+const bytes = (b: unknown) => new TextEncoder().encode(JSON.stringify(b)).length
+
+test('the 16 KB cap counts bytes: CJK labels on 20 helpers are trimmed to fit', () => {
+  const cjk = '日本語'.repeat(60)
+  const s = reduce(initial(NOW), { type: 'prompt', at: NOW })
+  const body = buildReport({
+    session: cjk, cwd: cjk.repeat(4), title: cjk, now: NOW,
+    snap: { ...s, subagents: Array.from({ length: 20 }, (_, i) => ({ id: `${i}${cjk}`, type: cjk, label: cjk })) },
+    meters: { ...meters, model: cjk },
+  })
+  expect(JSON.stringify(body).length).toBeLessThan(16 * 1024)    // under the app's cap in characters, but...
+  expect(bytes(body)).toBeLessThanOrEqual(12_000)                  // ...it is bytes the app counts
+  expect(body.subagents.length).toBeGreaterThan(0)
+  expect(body.subagents.length).toBeLessThan(20)
 })
 
 test('finding the app: the app file under each home, checked by a ping', () => {
@@ -147,20 +165,28 @@ test('the text-only pane', () => {
 // a stand-in for `$`: the app answers pings while `up`, and every call is counted
 function fakeEngine() {
   const calls: string[] = []
-  const world = { up: true }
+  const world = { up: true, hang: false }
+  const timers: { ms: number; fn: () => void }[] = []             // $.clock.after, fired by the test
   const $ = {
+    clock: { after: (ms: number, fn: () => void) => {
+      const drop = () => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1) }
+      const t = { ms, fn: () => { drop(); fn() } }
+      timers.push(t)
+      return { cancel: drop }
+    } },
     env: { get: async (name: string) => (name === 'HOME' ? '/home/t' : undefined) },
     fs: { read: async () => '{"port": 47400}' },
     http: {
       fetch: async (url: string) => {
         calls.push(url)
+        if (world.hang) return new Promise(() => {})               // an app that took the connection and never answers
         if (!world.up) throw new Error('refused')
         const ok = (text: string) => ({ status: 200, ok: true, headers: {}, text })
         return url.endsWith('/api/ping') ? ok('{"app":"mallow"}') : ok('{}')
       },
     },
   }
-  return { $: $ as never, calls, world }
+  return { $: $ as never, calls, world, timers }
 }
 const body = buildReport({ session: 's', cwd: '', title: '', snap: initial(NOW), meters, now: NOW })
 
@@ -198,4 +224,35 @@ test('a failed post also backs off', async () => {
   const n = calls.length
   expect(await postReport($, link, body, NOW + 1000)).toBe(false)
   expect(calls).toHaveLength(n)
+})
+
+const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve() }
+
+test('a fetch that never answers times out after about 3 s and backs off like any failure', async () => {
+  const { $, calls, world, timers } = fakeEngine()
+  const link = newLink()
+  world.hang = true
+  const sent = postReport($, link, body, NOW)
+  await flush()
+  expect(timers).toHaveLength(1)
+  expect(timers[0]!.ms).toBe(FETCH_TIMEOUT_MS)
+  expect(FETCH_TIMEOUT_MS).toBeLessThanOrEqual(3_000)
+  for (let i = 0; i < 4 && timers.length; i++) { timers[0]!.fn(); await flush() }   // each ping (the app file's port, then 47321) times out
+  expect(await sent).toBe(false)
+  expect(link.retryAt).toBe(NOW + RETRY_MS)
+  expect(calls.every(c => c.endsWith('/api/ping'))).toBe(true)
+  world.hang = false
+  expect(await postReport($, link, body, NOW + RETRY_MS)).toBe(true)  // and it recovers
+})
+
+test('a post that never answers also times out', async () => {
+  const { $, world, timers } = fakeEngine()
+  const link = newLink()
+  expect(await postReport($, link, body, NOW)).toBe(true)
+  world.hang = true
+  const sent = postReport($, link, body, NOW + 1000)
+  await flush()
+  timers[0]!.fn()
+  expect(await sent).toBe(false)
+  expect(link.retryAt).toBe(NOW + 1000 + RETRY_MS)
 })

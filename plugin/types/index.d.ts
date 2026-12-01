@@ -16,6 +16,10 @@ export type Snapshot = {
   waitReason: string | null
   /** The tool a permission prompt is for, when known: that call finishing means it was answered. */
   waitTool: string | null
+  /** The helper a permission prompt is for (null: the main conversation). */
+  waitAgent: string | null
+  /** Where the session returns to when the wait ends. */
+  waitBack: 'working' | 'your_turn' | 'idle'
   subagents: Subagent[]
   /** When the state, the activity or the wait reason last changed. */
   changedAt: number

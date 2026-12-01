@@ -57,9 +57,10 @@ export function applyTurn(m: Meters, u: TurnReading): Meters {
   }
 }
 
-/** How long the prompt cache stays warm after the last turn; null before the first turn. */
+/** How long the prompt cache stays warm: counted from the later of the last turn's end and the last
+ *  activity, since each request refreshes it; null before the first turn. */
 export function cacheLeftMs(s: Snapshot, m: Meters, now: number): number | null {
-  return s.turnEndedAt === null ? null : s.turnEndedAt + m.ttlSeconds * 1000 - now
+  return s.turnEndedAt === null ? null : Math.max(s.turnEndedAt, s.activeAt) + m.ttlSeconds * 1000 - now
 }
 
 /** `52m`, `4m`, `1h`, `1h 15m`: whole minutes, rounded up, at least one. */

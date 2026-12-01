@@ -8,6 +8,19 @@ export const DEFAULT_PORT = 47321
 export const HEARTBEAT_MS = 15_000
 export const RETRY_MS = 60_000
 export const PING_FRESH_MS = 60_000
+export const FETCH_TIMEOUT_MS = 3_000
+
+/** `p`, or a rejection once `ms` have passed: `$.http.fetch` has no timeout of its own. */
+export function within<T>($: EngineInterface, ms: number, p: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = $.clock.after(ms, () => reject(new Error('timed out')))
+    p.then(v => { timer.cancel(); resolve(v) }, e => { timer.cancel(); reject(e) })
+  })
+}
+
+function fetchWithin($: EngineInterface, url: string, init?: Parameters<EngineInterface['http']['fetch']>[1]) {
+  return within($, FETCH_TIMEOUT_MS, $.http.fetch(url, init))
+}
 
 export type ReportBody = {
   v: 1
@@ -29,8 +42,32 @@ export type ReportBody = {
 
 export type ReportInput = { session: string; cwd: string; title: string; snap: Snapshot; meters: Meters; now: number }
 
-/** The report, cut to the lengths the app keeps (mallow/plugin_state.py), so it stays far under 16 KB. */
+export const MAX_BODY_BYTES = 12_000                         // the app caps the body at 16 KB; bytes, not characters
+
+/** The UTF-8 length of `text`. */
+export function byteLength(text: string): number {
+  if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(text).length
+  let n = 0
+  for (const ch of text) {
+    const c = ch.codePointAt(0)!
+    n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4
+  }
+  return n
+}
+
+/** The report, cut to the lengths the app keeps (mallow/plugin_state.py) and then, helper by helper
+ *  from the end, to MAX_BODY_BYTES in UTF-8, so the app never refuses it for size. */
 export function buildReport(a: ReportInput): ReportBody {
+  const body = cutReport(a)
+  while (body.subagents.length && byteLength(JSON.stringify(body)) > MAX_BODY_BYTES) body.subagents.pop()
+  if (byteLength(JSON.stringify(body)) > MAX_BODY_BYTES) {     // only control characters in the fixed fields get here
+    body.title = ''
+    body.cwd = body.cwd.slice(0, 100)
+  }
+  return body
+}
+
+function cutReport(a: ReportInput): ReportBody {
   const { snap: s, meters: m } = a
   return {
     v: 1,
@@ -98,7 +135,7 @@ export async function findApp($: EngineInterface, link: Link, now: number): Prom
   if (!ports.includes(DEFAULT_PORT)) ports.push(DEFAULT_PORT)
   for (const port of ports) {
     try {
-      const r = await $.http.fetch(`${appUrl(port)}api/ping`)
+      const r = await fetchWithin($, `${appUrl(port)}api/ping`)
       if (r.ok && isMallowPing(r.text)) {
         link.port = port
         link.checkedAt = now
@@ -117,7 +154,7 @@ export async function postReport($: EngineInterface, link: Link, body: ReportBod
   try {
     const port = await findApp($, link, now)
     if (port !== null) {
-      const r = await $.http.fetch(`${appUrl(port)}api/plugin/state`, {
+      const r = await fetchWithin($, `${appUrl(port)}api/plugin/state`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Mallow': '1' },
         body: JSON.stringify(body),

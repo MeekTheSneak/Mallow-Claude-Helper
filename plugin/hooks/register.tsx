@@ -11,7 +11,7 @@ import { OUTFITS, THEMES, firstLine, rasterKey, themeNow } from './logic'
 import { PANE, RASTER_KEY, drawPane, drawPaneText, openUrl } from './pane'
 import type { PaneData } from './pane'
 import { PIXELS } from './pixels'
-import { HEARTBEAT_MS, appUrl, buildReport, findApp, newLink, postReport } from './report'
+import { HEARTBEAT_MS, appUrl, buildReport, findApp, newLink, postReport, within } from './report'
 import { initial, reduce, reportWorthy, subagentsFrom } from './state'
 import type { StateEvent } from './state'
 import { EMPTY_METERS, applyTurn, applyUsage, limitToasts, meterText, statusText } from './status'
@@ -21,6 +21,7 @@ type $T = EngineInterface
 
 const FRAME_MS = 400
 const SUBAGENT_SETTLE_MS = 2_000
+const EXIT_WAIT_MS = 1_500                                      // an exit stays fast even when the app is slow
 const HELP = 'Try /mallow, or /mallow meter, /mallow theme <auto|day|night|knight>, /mallow outfit <name>, /mallow app.'
 
 const live = atom({ plugin: 'mallow', key: 'live' } as const, initial(0))
@@ -41,6 +42,13 @@ const mem = {
   frame: 0 as 0 | 1,
   pushing: false,
   again: false,
+  q: Promise.resolve() as Promise<unknown>,       // state work still to do, in the order the rows came
+  inline: false,                                 // the pane is drawn inline on the main screen: a still pose, no frames
+}
+
+/** State work never holds up a row, a prompt or an answer: it runs behind them, one job at a time. */
+function later(job: () => Promise<unknown>) {
+  mem.q = mem.q.then(job).catch(() => {})
 }
 
 // ------------------------------------------------------------ state, status line, reports
@@ -110,7 +118,7 @@ async function tick($: $T) {
     await update($, meters, m => ({ ...(usage ? applyUsage(m, usage) : m), now }))
     await feed($, { type: 'tick', at: now })
     await refreshAgents($)
-    await limitToast($)
+    later(() => limitToast($))
     await showStatus($)
     if ((await read($, live)).state === 'working') void animate($)
   } catch { /* the next tick tries again */ }
@@ -119,14 +127,14 @@ async function tick($: $T) {
 
 // ------------------------------------------------------------ the working frames (terminal pane only)
 async function animate($: $T) {
-  if (mem.anim) return
+  if (mem.anim || mem.inline) return
   const panes = await $.ui.panes().catch(() => [])
-  if (mem.anim || !panes.some(p => p.id === PANE && p.isPlaced)) return
+  if (mem.anim || mem.inline || !panes.some(p => p.id === PANE && p.isShown && p.isPlaced)) return
   mem.anim = $.clock.every(FRAME_MS, () => { void frame($) })
 }
 
 async function frame($: $T) {
-  if ((await read($, live)).state !== 'working') return stopAnim()
+  if (mem.inline || (await read($, live)).state !== 'working') return stopAnim()
   mem.frame = mem.frame ? 0 : 1
   const theme = themeNow((await read($, style)).theme, new Date(await $.clock.now()).getHours())
   const cells = PIXELS[rasterKey(theme, 'work', mem.frame, k => k in PIXELS)]
@@ -192,6 +200,11 @@ async function runCommand($: $T, args: string): Promise<string> {
   }
 }
 
+/** After these the process goes on under another session id (and no session.start fires for it). */
+function goesOn(reason: string): boolean {
+  return reason === 'clear' || reason === 'resume'
+}
+
 export const register: Register = on => {
   // ---------------------------------------------------------------- start: never opens the pane
   on('session.start', async ($, e, next) => {
@@ -206,7 +219,7 @@ export const register: Register = on => {
     try {
       mem.cwd = e.cwd
       const now = await $.clock.now()
-      await update($, live, s => (s.changedAt === 0 ? initial(now) : s))   // a reload keeps what it knew
+      await update($, live, s => (s.changedAt === 0 || s.state === 'ended' ? initial(now) : s))   // a reload keeps what it knew
       await loadStyle($)
     } catch { /* first run */ }
     mem.tick?.cancel()
@@ -220,115 +233,137 @@ export const register: Register = on => {
     try {
       if (!e.command) {
         if (!e.isMeta && !mem.title) mem.title = firstLine(e.text).slice(0, 200)
-        await feed($, { type: 'prompt', at: await $.clock.now() })
+        later(async () => feed($, { type: 'prompt', at: await $.clock.now() }))
       }
     } catch { /* never in the way of a prompt */ }
     return next(e)
   }).catch(($, e, next) => next(e))
 
+  // Every turn of the main thread shows as working, however it began: a typed prompt, a slash command,
+  // a skill, a wake-up. prompt.submit above only keeps the title.
+  on('turn.start', async ($, e, next) => {
+    const done = next(e)
+    if (!e.agentId) later(async () => feed($, { type: 'prompt', at: await $.clock.now() }))
+    return done
+  }).catch(($, e, next) => next(e))
+
   // A tool's start is the assistant row holding its tool_use block; its end is the user row holding the
-  // tool_result. Both pass on unchanged.
+  // tool_result. Both pass on unchanged, and a row with no tool block costs nothing.
   on('session.append', { door: 'response' }, async ($, e, next) => {
+    const done = next(e)
     try {
-      const at = await $.clock.now()
+      const starts: { tool: string; id: string; input: Record<string, unknown> }[] = []
       for (const b of mem.started && e.message.type === 'assistant' ? e.message.content : []) {
         if (b.type !== 'tool_use' || typeof b.id !== 'string' || typeof b.name !== 'string') continue
-        const input = b.input && typeof b.input === 'object' ? (b.input as Record<string, unknown>) : {}
         if (!e.agentId) mem.tools.set(b.id, b.name)
-        await feed($, { type: 'toolStart', at, tool: b.name, id: b.id, input, agentId: e.agentId })
+        starts.push({ tool: b.name, id: b.id, input: b.input && typeof b.input === 'object' ? (b.input as Record<string, unknown>) : {} })
+      }
+      if (starts.length) {
+        later(async () => {
+          const at = await $.clock.now()
+          for (const t of starts) await feed($, { type: 'toolStart', at, tool: t.tool, id: t.id, input: t.input, agentId: e.agentId })
+        })
       }
     } catch { /* drawing only */ }
-    return next(e)
+    return done
   }).catch(($, e, next) => next(e))
 
   on('session.append', { door: 'tool-result' }, async ($, e, next) => {
+    const done = next(e)
     try {
-      const at = await $.clock.now()
+      const ends: { tool: string; id: string }[] = []
       for (const b of mem.started && e.message.type === 'user' ? e.message.content : []) {
         if (b.type !== 'tool_result' || typeof b.tool_use_id !== 'string') continue
         const id = b.tool_use_id
         const tool = mem.tools.get(id) ?? (e.origin.kind === 'tool' ? e.origin.tool : '')
         if (!e.agentId) mem.tools.delete(id)
-        if (!tool) continue                                      // a result whose start was never seen
-        await feed($, { type: 'toolEnd', at, tool, id, agentId: e.agentId })
-        if (!e.agentId && (tool === 'Agent' || tool === 'Task')) void refreshAgents($)
+        if (tool) ends.push({ tool, id })                        // a result whose start was never seen is left alone
+      }
+      if (ends.length) {
+        later(async () => {
+          const at = await $.clock.now()
+          for (const t of ends) {
+            await feed($, { type: 'toolEnd', at, tool: t.tool, id: t.id, agentId: e.agentId })
+            if (!e.agentId && (t.tool === 'Agent' || t.tool === 'Task')) void refreshAgents($)
+          }
+        })
       }
     } catch { /* drawing only */ }
-    return next(e)
+    return done
   }).catch(($, e, next) => next(e))
 
   on('classic.PermissionRequest', async ($, e, next) => {
     const answer = await next(e)
-    try {
-      // no decision from a settings hook: the person is being asked
-      if (!answer.decision) await feed($, { type: 'permission', at: await $.clock.now(), tool: String(e.tool_name) })
-    } catch { /* drawing only */ }
+    // no decision from a settings hook: the person is being asked (a helper's prompt names the helper)
+    if (!answer.decision) {
+      later(async () => feed($, { type: 'permission', at: await $.clock.now(), tool: String(e.tool_name), agentId: e.agent_id }))
+    }
     return answer
   }).catch(($, e, next) => next(e))
 
   on('classic.Notification', async ($, e, next) => {
-    try {
-      await feed($, { type: 'notification', at: await $.clock.now(), kind: String(e.notification_type ?? ''), message: String(e.message ?? '') })
-    } catch { /* drawing only */ }
+    later(async () => feed($, { type: 'notification', at: await $.clock.now(), kind: String(e.notification_type ?? ''), message: String(e.message ?? '') }))
     return next(e)
-  })
+  }).catch(($, e, next) => next(e))
 
   on('classic.SubagentStart', async ($, e, next) => {
     const answer = await next(e)
     void refreshAgents($)
     return answer
-  })
+  }).catch(($, e, next) => next(e))
 
   on('classic.SubagentStop', async ($, e, next) => {
     const answer = await next(e)
     void refreshAgents($)
     $.clock.after(SUBAGENT_SETTLE_MS, () => { void refreshAgents($) })   // its row may still read running
     return answer
-  })
+  }).catch(($, e, next) => next(e))
 
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
     if (e.agentId) return done
-    try {
+    later(async () => {
       const usage = await $.session.usage().catch(() => null)
       await update($, meters, m => {
         const turned = e.usage ? applyTurn(m, e.usage) : m
         return usage ? applyUsage(turned, usage) : turned
       })
       await feed($, { type: 'turnEnd', at: await $.clock.now() })
-    } catch { /* drawing only */ }
+    })
     return done
   })
 
   on('session.measure', async ($, e, next) => {
-    try {
+    later(async () => {
       await update($, meters, m => applyUsage(m, e))
       await limitToast($)
       await showStatus($)
-    } catch { /* drawing only */ }
+    })
     return next(e)
   })
 
   on('session.end', async ($, e, next) => {
     try {
       const at = await $.clock.now()
+      await within($, EXIT_WAIT_MS, mem.q).catch(() => {})     // what the rows left to do is done first, if it is quick
       stopAnim()
       $.ui.status(undefined)
       const ended = await update($, live, s => reduce(s, { type: 'end', at }))
       mem.ended.add(e.sessionId)
       if (at >= mem.link.retryAt) {
-        await postReport($, mem.link, buildReport({
+        const goodbye = buildReport({
           session: e.sessionId, cwd: mem.cwd, title: mem.title, snap: ended, meters: await read($, meters), now: at,
-        }), at)
+        })
+        await within($, EXIT_WAIT_MS, postReport($, mem.link, goodbye, at)).catch(() => {})
       }
-      if (e.reason !== 'clear') {
+      if (!goesOn(e.reason)) {
         mem.tick?.cancel()
         mem.tick = null
       }
     } catch { /* exits stay fast */ }
     const done = await next(e)
-    if (e.reason === 'clear') {
-      // /clear: the process goes on under a new session id, and no session.start follows
+    if (goesOn(e.reason)) {
+      // /clear or /resume: the process goes on under a new session id, and no session.start follows
       try {
         mem.title = ''
         mem.tools.clear()
@@ -342,8 +377,15 @@ export const register: Register = on => {
   })
 
   // ---------------------------------------------------------------- /mallow and the pane
-  on('command.run', { command: 'mallow' }, async ($, e) => ({ text: await runCommand($, e.args) }))
+  on('command.run', { command: 'mallow' }, async ($, e) => {
+    if (e.presentation) mem.inline = !e.presentation.isFullscreen
+    // the answer is for the person alone: nothing here reaches what Claude reads
+    return { text: await runCommand($, e.args), isTextDisplayOnly: true as const }
+  })
 
-  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => drawPane($, e, await paneData($)))
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    mem.inline = e.surface === 'terminal' && e.props.placement === 'inline'
+    return drawPane($, e, await paneData($))
+  })
     .catch(async ($, e) => drawPaneText($, e, await paneData($)))
 }

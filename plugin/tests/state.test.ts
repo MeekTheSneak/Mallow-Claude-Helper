@@ -35,8 +35,35 @@ test('a permission request waits for its tool, and that call finishing answers i
   expect(s.state).toBe('needs_ok')                            // nor does another tool finishing
   s = reduce(s, finish(T + 5, 'Bash'))
   expect(s).toMatchObject({ state: 'working', waitReason: null, waitTool: null })
-  const helper = play([{ type: 'prompt', at: T }, { type: 'permission', at: T + 1, tool: 'Edit' }])
-  expect(reduce(helper, finish(T + 2, 'Edit', 'agent-1')).state).toBe('working')   // a helper's prompt counts too
+  const helper = play([{ type: 'prompt', at: T }, { type: 'permission', at: T + 1, tool: 'Edit', agentId: 'agent-1' }])
+  expect(reduce(helper, finish(T + 2, 'Edit', 'agent-1')).state).toBe('working')   // a helper's prompt: its own result answers it
+})
+
+test("a helper's result doesn't answer the main session's prompt, and the other way round", () => {
+  const main = play([{ type: 'prompt', at: T }, { type: 'permission', at: T + 1, tool: 'Read' }])
+  expect(reduce(main, finish(T + 2, 'Read', 'agent-1')).state).toBe('needs_ok')    // a helper's Read result
+  expect(reduce(main, finish(T + 3, 'Read')).state).toBe('working')                // the main thread's own
+  const helper = play([{ type: 'prompt', at: T }, { type: 'permission', at: T + 1, tool: 'Read', agentId: 'agent-1' }])
+  expect(reduce(helper, finish(T + 2, 'Read')).state).toBe('needs_ok')             // main's Read isn't the helper's
+  expect(reduce(helper, finish(T + 3, 'Read', 'agent-2')).state).toBe('needs_ok')  // nor another helper's
+  const note1 = play([{ type: 'prompt', at: T }, note(T + 1, 'permission_prompt', 'Claude needs your permission')])
+  expect(reduce(note1, finish(T + 2, 'Bash', 'agent-1')).state).toBe('needs_ok')   // a wait known only by its notification
+  expect(reduce(note1, finish(T + 3, 'Bash')).state).toBe('working')
+})
+
+test('a prompt answered after the main turn ended goes back to your turn', () => {
+  const ended = play([{ type: 'prompt', at: T }, { type: 'turnEnd', at: T + 1 },
+    { type: 'permission', at: T + 2, tool: 'Edit', agentId: 'agent-1' }])
+  expect(ended.state).toBe('needs_ok')
+  expect(reduce(ended, finish(T + 3, 'Edit', 'agent-1'))).toMatchObject({ state: 'your_turn', waitReason: null })
+  const byNote = play([{ type: 'prompt', at: T }, { type: 'turnEnd', at: T + 1 }, note(T + 2, 'elicitation_dialog', 'asks')])
+  expect(reduce(byNote, note(T + 3, 'elicitation_complete')).state).toBe('your_turn')
+})
+
+test('an event that changes nothing returns the same object', () => {
+  const s = play([{ type: 'prompt', at: T }, bash(T + 1, 'ls')])
+  expect(reduce(s, finish(T + 2))).toBe(s)
+  expect(reduce(s, { type: 'tick', at: T + 3 })).toBe(s)
 })
 
 test('notification types sent by Claude Code 2.1.322 and 2.1.330', () => {
