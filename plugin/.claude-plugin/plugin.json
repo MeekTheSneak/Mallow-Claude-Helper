@@ -5,6 +5,5 @@
   "author": { "name": "MeekTheSneak" },
   "homepage": "https://github.com/MeekTheSneak/Mallow-Claude-Helper",
   "license": "MIT",
-  "engines": { "claude-code": ">=2.1.322" },
   "types": "./types/index.d.ts"
 }
