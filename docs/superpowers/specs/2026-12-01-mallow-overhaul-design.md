@@ -118,16 +118,18 @@ Non-goals
 | Event | State |
 | --- | --- |
 | `prompt.submit` | `working` ("thinking") |
-| `tool.call` (main thread) starts | `working`, activity from the tool |
+| an assistant row with a tool call (`session.append`, main thread) | `working`, activity from the tool |
 | `classic.PermissionRequest`, or `classic.Notification` with `notification_type` meaning a permission prompt | `needs_ok`, `waitReason` from the message |
-| `tool.call` finishes after a `needs_ok` | back to `working` |
+| that tool's result row, after a `needs_ok` | back to `working` |
 | `turn.complete` (main thread) | `your_turn` |
 | `classic.Notification` meaning idle input | stays `your_turn` |
 | `session.end` | `ended` |
 
 `your_turn` becomes `idle` after 30 minutes with no reply. The exact `notification_type` values
 are confirmed against the installed Claude Code build during phase 2, and the mapping is covered
-by tests. Subagents are tracked from `Agent`/`Task` tool calls (start and finish).
+by tests. Subagents are tracked from `Agent`/`Task` tool calls (start and finish). The plugin
+watches conversation rows rather than hooking tool calls, so it never stops a tool from moving to
+the background.
 
 ### 5.3 How the app merges sources
 

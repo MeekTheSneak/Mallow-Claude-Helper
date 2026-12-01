@@ -1,7 +1,7 @@
 {
   "name": "mallow",
-  "version": "1.0.0",
-  "description": "A hamster in your Claude Code side pane: he works when Claude works, shows your context, cache and plan limits, and points out where usage is being wasted.",
+  "version": "2.0.0",
+  "description": "Mallow in Claude Code: a quiet status line (working, needs your OK, your turn), a /mallow pane with a pixel-art hamster and your context, cache and plan-limit meters, and exact live status for the Mallow desktop app.",
   "author": { "name": "MeekTheSneak" },
   "homepage": "https://github.com/MeekTheSneak/Mallow-Claude-Helper",
   "license": "MIT",
