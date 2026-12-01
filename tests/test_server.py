@@ -1,11 +1,15 @@
 import http.client
 import json
+import socket
 import threading
+import time
 from pathlib import Path
 from http.server import ThreadingHTTPServer
+from unittest import mock
 
 from helpers import Sandbox
 
+from mallow import server
 from mallow.alerts import AlertBook
 from mallow.history import HistoryIndex
 from mallow.live import Watcher
@@ -83,6 +87,17 @@ class Server(Sandbox):
         big = json.dumps({"v": 1, "session": "s1", "state": "working", "title": "x" * 20_000}).encode()
         self.assertEqual(self.req("POST", "/api/plugin/state", big)[0], 413)
 
+    def test_only_page_requests_keep_the_app_in_use(self):
+        self.app.last_request = 0
+        self.req("POST", "/api/plugin/state", {"v": 1, "session": "s1", "state": "working"})
+        self.req("GET", "/api/ping")
+        self.assertEqual(self.app.last_request, 0)
+        self.req("GET", "/api/live")
+        self.assertGreater(self.app.last_request, 0)
+        self.app.last_request = 0
+        self.req("POST", "/api/ack", {"id": "x"})
+        self.assertGreater(self.app.last_request, 0)
+
     def test_ack_dismisses_an_alert(self):
         a = self.app.alerts.add("s1", "stuck", "T", "D")
         self.assertEqual(self.req("POST", "/api/ack", {"id": a["id"]})[0], 200)
@@ -117,3 +132,26 @@ class Server(Sandbox):
         self.req("POST", "/api/settings", {"action": "switch", "id": "suggestions", "enabled": "false"})
         sw = self.req("GET", "/api/settings")[1]["switches"]
         self.assertFalse(next(s for s in sw if s["id"] == "suggestions")["on"])
+
+
+class SlowClients(Sandbox):
+    def test_the_handler_has_a_request_timeout(self):
+        self.assertEqual(make_handler(object()).timeout, 15)
+
+    def test_a_client_that_stops_mid_body_is_let_go(self):
+        alerts, reports = AlertBook(), PluginReports()
+        app = App(Watcher(self.projects, alerts, reports), HistoryIndex(self.projects), reports, alerts)
+        with mock.patch.object(server, "REQUEST_TIMEOUT", 0.5):
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+        app.port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with socket.create_connection(("127.0.0.1", app.port), timeout=5) as s:
+                s.sendall((f"POST /api/plugin/state HTTP/1.1\r\nHost: 127.0.0.1:{app.port}\r\n"
+                           "X-Mallow: 1\r\nContent-Type: application/json\r\nContent-Length: 400\r\n\r\n{").encode())
+                start = time.time()
+                s.recv(4096)                          # an answer or a close, once the server stops waiting
+                self.assertLess(time.time() - start, 4)
+        finally:
+            srv.shutdown()
+            srv.server_close()

@@ -17,6 +17,8 @@ WEB = Path(__file__).resolve().parent / "web"
 CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
                  ".css": "text/css; charset=utf-8", ".woff2": "font/woff2", ".svg": "image/svg+xml",
                  ".png": "image/png", ".jpg": "image/jpeg", ".ico": "image/x-icon", ".json": "application/json"}
+REQUEST_TIMEOUT = 15            # seconds a client may take over its request; a stalled one stops holding a thread
+NOT_PAGE = ("/api/ping", "/api/plugin/state")   # the plugin's and the launcher's calls: no window is in use
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'"
 
 
@@ -43,6 +45,7 @@ def settings_state() -> dict:
 def make_handler(app):
     class Handler(BaseHTTPRequestHandler):
         server_version = "Mallow"
+        timeout = REQUEST_TIMEOUT
 
         def log_message(self, *args):
             pass
@@ -103,10 +106,11 @@ def make_handler(app):
         def _get(self):
             if not self._host_ok():
                 return self._send(403, {"error": "forbidden"})
-            app.last_request = time.time()
             url = urlsplit(self.path)
             q = parse_qs(url.query)
             path = url.path
+            if path not in NOT_PAGE:
+                app.last_request = time.time()
             if path == "/api/ping":
                 return self._send(200, {"app": "mallow", "version": APP_VERSION, "release": __version__})
             if path == "/api/live":
@@ -139,8 +143,9 @@ def make_handler(app):
         def _post(self):
             if not self._host_ok() or self.headers.get("X-Mallow") != "1":
                 return self._send(403, {"error": "forbidden"})
-            app.last_request = time.time()
             path = urlsplit(self.path).path
+            if path not in NOT_PAGE:
+                app.last_request = time.time()
             body, code = self._body(MAX_BODY)
             if body is None:
                 return self._send(code, {"ok": False, "error": "too large" if code == 413 else "not a JSON object"})
