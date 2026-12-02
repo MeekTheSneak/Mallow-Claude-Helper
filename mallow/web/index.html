@@ -49,41 +49,80 @@
     </section>
 
     <section class="panel scroll" id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden>
-      <div class="page report" id="report">
-        <h2 class="big">How your sessions went</h2>
-        <p class="lead" id="repLead">Loading your session history.</p>
-        <div class="stats card">
-          <div class="dial">
-            <div class="ring"><svg width="112" height="112" viewBox="0 0 112 112" aria-hidden="true"><circle cx="56" cy="56" r="44" fill="none" stroke="var(--soft)" stroke-width="14"/><circle id="dialArc" cx="56" cy="56" r="44" fill="none" stroke="var(--gold)" stroke-width="14" stroke-linecap="round" stroke-dasharray="0 277" transform="rotate(-90 56 56)"/><circle cx="56" cy="56" r="52" fill="none" stroke="var(--line)" stroke-width="3"/><circle cx="56" cy="56" r="36" fill="none" stroke="var(--line)" stroke-width="3"/></svg><b id="dialV">-</b></div>
-            <div><div class="display" style="font-size:21px">Thrift score</div><div class="note" style="font-size:14px">Mostly cache hits, with some credit for keeping waste low.</div></div>
-          </div>
-          <div class="figs">
-            <div class="fig"><span>Cache hits</span><b id="fHit">-</b></div>
-            <div class="fig"><span>Usage</span><b id="fUse">-</b></div>
-            <div class="fig"><span>Wasted</span><b class="warn" id="fWaste">-</b></div>
-            <div class="fig"><span>Sessions</span><b id="fCount">-</b></div>
-          </div>
-        </div>
-        <div class="controls">
+      <div class="page hist">
+        <div class="h-bar">
           <div class="seg" id="range" role="group" aria-label="Date range">
             <button type="button" data-v="7" aria-pressed="false">7d</button><button type="button" data-v="30" aria-pressed="true">30d</button><button type="button" data-v="90" aria-pressed="false">90d</button><button type="button" data-v="all" aria-pressed="false">All</button>
           </div>
-          <label>Project <select id="fProject"></select></label>
-          <label>Sort <select id="fSort"><option value="new">Newest</option><option value="cost">Most usage</option><option value="waste">Most waste</option></select></label>
-          <label class="grow"><span class="sr">Search sessions</span><input id="fQ" type="search" placeholder="Search sessions"></label>
-          <button type="button" class="btn" id="exportAll">Export for Claude</button>
+          <label class="f-l"><span>Project</span><select id="fProject" class="f-in"><option value="all">All projects</option></select></label>
+          <label class="f-l grow"><span class="sr">Search sessions</span><input id="fQ" class="f-in" type="search" placeholder="Search sessions" autocomplete="off"></label>
+          <button type="button" class="btn-s solid" id="exportAll">Export for Claude</button>
         </div>
-        <h2 class="big" style="font-size:24px;margin-top:22px">Where usage went</h2>
-        <div class="findings" id="findings"></div>
-        <h2 class="big" style="font-size:24px;margin-top:26px">Sessions</h2>
-        <div id="sessions"></div>
+        <p class="h-lead" id="repLead">Loading your session history.</p>
+        <div class="h-prog" id="hProgress" aria-live="polite" hidden></div>
+        <p class="h-error" id="hError" role="alert" hidden></p>
+
+        <section class="hp" id="hTotals" aria-label="Totals for the range">
+          <div class="tot">
+            <div class="m"><div class="m-l">Sessions</div><div class="m-v big" id="tSessions">-</div></div>
+            <div class="m"><div class="m-l">API-equivalent cost</div><div class="m-v big" id="tUsd">-</div></div>
+            <div class="m"><div class="m-l">Cache hits</div><div class="m-v big" id="tHit">-</div></div>
+          </div>
+          <p class="h-note" id="costNote"></p>
+        </section>
+
+        <section class="hp" aria-labelledby="limTitle">
+          <h2 class="h2" id="limTitle">Plan limits, daily peak</h2>
+          <p class="h-note" id="limSummary"></p>
+          <div class="chart-wrap" id="chartWrap">
+            <svg id="limitChart" role="img" aria-labelledby="limTitle" aria-describedby="limSummary" hidden></svg>
+            <div class="tip" id="limTip" aria-hidden="true" hidden></div>
+          </div>
+          <div class="chart-empty" id="limitEmpty" hidden>
+            <p id="limitEmptyText"></p>
+            <button type="button" class="btn-s" id="openSettings">Open Settings</button>
+          </div>
+          <details class="tbl" id="limTable" hidden>
+            <summary>Show as table</summary>
+            <div class="tbl-w"><table><thead><tr><th scope="col">Day</th><th scope="col">5-hour</th><th scope="col">Week</th></tr></thead><tbody id="limRows"></tbody></table></div>
+          </details>
+        </section>
+
+        <section class="hp" aria-labelledby="findTitle">
+          <h2 class="h2" id="findTitle">Where usage went</h2>
+          <div class="findings" id="findings"></div>
+        </section>
+
+        <section class="hp" id="sessions" aria-labelledby="projTitle">
+          <div class="hp-head">
+            <h2 class="h2" id="projTitle">Projects</h2>
+            <label class="f-l"><span>Sort sessions</span><select id="fSort" class="f-in"><option value="new">Newest</option><option value="cost">Most cost</option><option value="flags">Most flags</option></select></label>
+          </div>
+          <div id="projects"></div>
+        </section>
       </div>
     </section>
 
     <section class="panel scroll" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
-      <div class="page">
-        <section class="card s-block" aria-labelledby="sLook">
-          <h2 id="sLook">Look and sound</h2>
+      <div class="page settings">
+        <section class="hp" aria-labelledby="sPlugin">
+          <h2 class="h2" id="sPlugin">Mallow plugin</h2>
+          <div id="pluginStatus" data-state="missing">
+            <p class="state" id="pluginChip" data-state="needs_ok"></p>
+            <p class="s-sub" id="pluginSub"></p>
+            <div class="s-install" id="pluginInstall">
+              <div class="s-code"><code id="pluginLine"></code><button type="button" class="btn-s" id="pluginCopy">Copy</button></div>
+              <details class="s-more">
+                <summary>Install from a shell, or in the desktop app</summary>
+                <p><code id="shellLine"></code></p>
+                <p>In the Claude desktop app: click + next to the prompt box, then Plugins, Add marketplace with MeekTheSneak/Mallow-Claude-Helper, then Add plugin.</p>
+              </details>
+            </div>
+          </div>
+        </section>
+
+        <section class="hp" aria-labelledby="sLook">
+          <h2 class="h2" id="sLook">Look and sound</h2>
           <div class="s-row">
             <span class="s-what"><span class="s-name" id="themeLabel">Theme</span><span>Auto is Day from 7 am to 7 pm and Night after.</span></span>
             <div class="seg" id="themes" role="group" aria-labelledby="themeLabel">
@@ -92,7 +131,7 @@
           </div>
           <div class="s-row">
             <label class="s-what" for="outfit"><span class="s-name">Mallow's outfit</span><span>Worn by whichever hamster has Mallow's own golden fur.</span></label>
-            <select class="s-select" id="outfit"></select>
+            <select class="f-in" id="outfit"></select>
           </div>
           <div class="s-row">
             <span class="s-what"><span class="s-name" id="soundLabel">Sound</span><span>A ding when a session needs your OK, a chime when it's your turn.</span></span>
@@ -100,8 +139,8 @@
           </div>
         </section>
 
-        <section class="card s-block" aria-labelledby="sNotify">
-          <h2 id="sNotify">Notifications</h2>
+        <section class="hp" aria-labelledby="sNotify">
+          <h2 class="h2" id="sNotify">Notifications</h2>
           <div class="s-row">
             <span class="s-what"><span class="s-name" id="notifyLabel">Tell me when a session needs my OK or finishes</span><span>Only for sessions you aren't looking at, or for any session while Mallow is in the background. Off until you switch it on.</span></span>
             <label class="switch"><input type="checkbox" id="notify" aria-labelledby="notifyLabel"><i></i></label>
@@ -109,31 +148,53 @@
           <p class="h-msg" id="notifyMsg" role="status" hidden></p>
         </section>
 
-        <section class="card harness" aria-labelledby="hTitle">
-          <div>
-            <h2 id="hTitle">Claude Code settings</h2>
-            <p class="meta">These cut requests Claude Code makes in the background. They don't change what Claude reads or how it thinks. They apply to sessions you start after switching them, and switching one off puts your old setting back.</p>
-          </div>
+        <section class="hp" aria-labelledby="hTitle">
+          <h2 class="h2" id="hTitle">Claude Code settings</h2>
+          <p class="h-note">These cut requests Claude Code makes in the background. They don't change what Claude reads or how it thinks. They apply to sessions you start after switching them, and switching one off puts your old setting back.</p>
           <ul class="rules" id="hTune"></ul>
-          <div class="h-msg" id="tMsg" role="status" hidden></div>
-          <div class="h-foot h-app" id="startupRow" hidden>
-            <label class="toggle"><input type="checkbox" id="hStartup"> <span>Start Mallow with Windows</span></label>
+          <p class="h-msg" id="tMsg" role="status" hidden></p>
+          <div class="s-row" id="startupRow" hidden>
+            <span class="s-what"><span class="s-name" id="startupLabel">Start Mallow with Windows</span></span>
+            <label class="switch"><input type="checkbox" id="hStartup" aria-labelledby="startupLabel"><i></i></label>
           </div>
+        </section>
+
+        <section class="hp" id="trimsBlock" aria-labelledby="trimsTitle" hidden>
+          <h2 class="h2" id="trimsTitle">Old trims hook</h2>
+          <p class="s-sub" id="trimsText"></p>
+          <div class="s-actions"><button type="button" class="btn-s solid" id="trimsRetry" hidden>Try again</button></div>
+          <p class="h-msg" id="trimsMsg" role="status" hidden></p>
+        </section>
+
+        <section class="hp" id="about" aria-labelledby="aboutTitle">
+          <h2 class="h2" id="aboutTitle">About</h2>
+          <dl class="about">
+            <div><dt>Version</dt><dd id="aVersion">-</dd></div>
+            <div><dt>Data folder</dt><dd id="aDir">-</dd></div>
+            <div><dt>Pricing</dt><dd id="aPrices">-</dd></div>
+          </dl>
+          <p class="h-note">Mallow reads your Claude Code transcripts on this computer and sends nothing anywhere.</p>
         </section>
       </div>
     </section>
   </main>
 </div>
 
+<dialog id="sessionDlg" aria-labelledby="sdTitle">
+  <h3 id="sdTitle" tabindex="-1">Session</h3>
+  <div class="sd-body" id="sdBody"></div>
+  <div class="dlg-row"><button type="button" class="btn-s solid" id="sdClose">Close</button></div>
+</dialog>
+
 <dialog id="exp" aria-labelledby="expTitle">
-  <h3 id="expTitle">Export for Claude</h3>
-  <div class="note" id="expScope"></div>
+  <h3 id="expTitle" tabindex="-1">Export for Claude</h3>
+  <p class="h-note" id="expScope"></p>
   <textarea id="expText" readonly aria-label="Brief for Claude"></textarea>
-  <div class="exp-row">
-    <button type="button" class="btn" id="expCopy">Copy</button>
-    <button type="button" class="btn ghost" id="expDl">Download .md</button>
-    <button type="button" class="btn ghost" id="expClose">Close</button>
-    <span class="ok-msg" id="expOk"></span>
+  <div class="dlg-row">
+    <button type="button" class="btn-s solid" id="expCopy">Copy</button>
+    <button type="button" class="btn-s" id="expDl">Download .md</button>
+    <button type="button" class="btn-s" id="expClose">Close</button>
+    <span class="ok-msg" id="expOk" role="status"></span>
   </div>
 </dialog>
 </body>

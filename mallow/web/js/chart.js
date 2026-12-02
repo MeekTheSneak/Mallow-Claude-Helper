@@ -41,3 +41,120 @@ export function chartModel({ days = [], width = 640, height = 220, margin = DEFA
   }
   return { plotW, plotH, xAt, yAt, yTicks: [0, 25, 50, 75, 100], xTicks, series, step };
 }
+
+/* ---------------------------------------------------------------- drawing (DOM; not unit-tested) */
+const NS = 'http://www.w3.org/2000/svg';
+const el = (name, attrs = {}, text) => {
+  const e = document.createElementNS(NS, name);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+const SERIES = [
+  { key: 'fiveHour', label: '5-hour', cls: 's1' },
+  { key: 'sevenDay', label: 'Week', cls: 's2' },
+];
+
+/** "Nov 20: 5-hour 87%, week 41%"; days with no reading say so. */
+export function dayLabel(d) {
+  const info = dayInfo(d.day).label;
+  const parts = [];
+  if (typeof d.fiveHour === 'number') parts.push(`5-hour ${Math.round(d.fiveHour)}%`);
+  if (typeof d.sevenDay === 'number') parts.push(`week ${Math.round(d.sevenDay)}%`);
+  return parts.length ? `${info}: ${parts.join(', ')}` : `${info}: no reading`;
+}
+
+/** Break a series into runs of consecutive points, so a gap is never drawn through. */
+export function runs(points) {
+  const out = [];
+  let cur = [];
+  for (const p of points) {
+    if (p) cur.push(p);
+    else if (cur.length) { out.push(cur); cur = []; }
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
+
+/**
+ * Draws the daily-peak chart into svg. Two lines (5-hour solid, week dashed) with 2 px surface rings on the points,
+ * direct labels at each line's last point, one focusable column per day (arrow keys move between them) that shows
+ * tip. Every non-null day value gets a circle.pt.
+ */
+export function drawChart(svg, tip, days, { width, height = 220 } = {}) {
+  const wrap = svg.parentElement;
+  const W = Math.max(280, Math.round(width || wrap.clientWidth || 640));
+  const m = chartModel({ days, width: W, height, margin: { right: 58 } });
+  const M = { top: 8, left: 36 };
+  svg.replaceChildren();
+  svg.setAttribute('viewBox', `0 0 ${W} ${height}`);
+  svg.setAttribute('width', String(W));
+  svg.setAttribute('height', String(height));
+
+  for (const t of m.yTicks) {
+    const y = m.yAt(t);
+    svg.append(el('line', { class: t === 0 ? 'ax' : 'grid', x1: M.left, x2: M.left + m.plotW, y1: y, y2: y }));
+    svg.append(el('text', { class: 'ytick', x: M.left - 6, y: y + 4, 'text-anchor': 'end' }, `${t}%`));
+  }
+  for (const t of m.xTicks) svg.append(el('text', { class: 'xtick', x: m.xAt(t.i), y: M.top + m.plotH + 17, 'text-anchor': 'middle' }, t.label));
+
+  const r = m.step >= 10 ? 4 : 3;
+  const lastPts = [];
+  for (const s of SERIES) {
+    const pts = m.series[s.key];
+    for (const run of runs(pts)) {
+      if (run.length > 1) svg.append(el('path', { class: `ln ${s.cls}`, d: run.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join('') }));
+    }
+    for (const p of pts) if (p) svg.append(el('circle', { class: `pt ${s.cls}`, cx: p.x.toFixed(1), cy: p.y.toFixed(1), r }));
+    const last = [...pts].reverse().find(Boolean);
+    if (last) lastPts.push({ s, last });
+  }
+  // direct labels: right of each line's last point, nudged apart when they would touch
+  lastPts.sort((a, b) => a.last.y - b.last.y);
+  let prev = -99;
+  for (const { s, last } of lastPts) {
+    let y = last.y + 4;
+    if (y - prev < 14) y = prev + 14;
+    prev = y;
+    const x = Math.min(last.x + r + 6, W - 40);
+    svg.append(el('text', { class: `dl ${s.cls}`, x, y }, s.label));
+  }
+
+  // one column per day: the keyboard and pointer target, and the tooltip source
+  const cross = el('line', { class: 'cross', y1: M.top, y2: M.top + m.plotH, hidden: '' });
+  svg.append(cross);
+  const cols = days.map((d, i) => {
+    const c = el('rect', { class: 'col', x: (m.xAt(i) - m.step / 2).toFixed(1), y: M.top, width: m.step.toFixed(2), height: m.plotH, tabindex: i === 0 ? '0' : '-1', 'aria-label': dayLabel(d) });
+    c.dataset.i = String(i);
+    svg.append(c);
+    return c;
+  });
+  const show = (i) => {
+    const d = days[i];
+    const x = m.xAt(i);
+    cross.removeAttribute('hidden');
+    cross.setAttribute('x1', x); cross.setAttribute('x2', x);
+    tip.textContent = dayLabel(d);
+    tip.hidden = false;
+    const w = tip.offsetWidth;
+    const top = Math.min(...[m.series.fiveHour[i], m.series.sevenDay[i]].filter(Boolean).map((p) => p.y), M.top + m.plotH / 2);
+    tip.style.left = `${Math.max(0, Math.min(W - w, x - w / 2))}px`;
+    tip.style.top = `${Math.max(0, top - 40)}px`;
+  };
+  const hide = () => { cross.setAttribute('hidden', ''); tip.hidden = true; };
+  cols.forEach((c, i) => {
+    c.addEventListener('pointerenter', () => show(i));
+    c.addEventListener('focus', () => show(i));
+    c.addEventListener('blur', hide);
+  });
+  svg.addEventListener('pointerleave', () => { if (!svg.contains(document.activeElement) || document.activeElement === svg) hide(); else show(+document.activeElement.dataset.i); });
+  svg.addEventListener('keydown', (e) => {
+    const cur = cols.indexOf(document.activeElement);
+    const j = { ArrowRight: cur + 1, ArrowLeft: cur - 1, Home: 0, End: cols.length - 1 }[e.key];
+    if (cur < 0 || j === undefined || j < 0 || j >= cols.length) return;
+    e.preventDefault();
+    cols[cur].tabIndex = -1; cols[j].tabIndex = 0; cols[j].focus();
+  });
+  svg.addEventListener('pointerdown', (e) => { const c = e.target.closest && e.target.closest('.col'); if (c) show(+c.dataset.i); });
+  return m;
+}

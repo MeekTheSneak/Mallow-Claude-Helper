@@ -1,220 +1,87 @@
-/* The History tab: Mallow 1.0's report of past sessions, moved here as it was (phase 4 redesigns it), minus the
-   per-session mood face (spec 6.2's cut list). Two 1.0 bugs fixed on the way: one progress timer at a time, and
-   the date range isn't switched to "All" while history is still being read. */
-// Stopgap until the History tab is rewritten (batch C): the old whole-report call is gone.
-const getReport = async () => ({ sessions: [], building: false, generated: new Date().toISOString() });
-import { esc, baseName as base, kTok } from './logic.js';
+/* The History tab: what past Claude Code sessions would cost at API prices, the plan-limit chart, the top findings,
+   projects with their sessions, a session's detail, and the brief to give Claude. The app does the counting; this
+   file asks for slices (range, project, search, sort, page) and draws them. */
+import { getHistorySummary, getHistorySessions, getHistorySession, getHistoryExport, getLimits } from './api.js';
+import { esc, plural, kTok } from './logic.js';
 import { icon } from './art.js';
+import {
+  fmtUsd, pct, fmtDur, fmtDate, costNote, progressText, firstRunNote, leadText, findingView, kindIcon,
+  sessionRowView, limitsLead,
+} from './historyLogic.js';
+import { drawChart, dayLabel } from './chart.js';
 
 const $ = (s) => document.querySelector(s);
-const pct = (x) => `${Math.round(x * 100)}%`;
-const fmtU = (u) => (u >= 1e6 ? `${(u / 1e6).toFixed(1)}M` : u >= 1e3 ? `${Math.round(u / 1e3)}k` : String(Math.round(u)));
-const fmtDate = (s) => (s ? new Date(s).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
-const fmtDay = (s) => (s ? new Date(s).toLocaleDateString([], { month: 'short', day: 'numeric' }) : '');
-const fmtDur = (m) => (m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`);
-const KIND_ICON = { 'Cold cache': 'other', 'Big tool result': 'read', 'Re-read file': 'read', 'Heavy start': 'plan', 'Long session': 'think', 'Subagent heavy': 'agent' };
 const PAGE = 25;
-
-function thrift(hit, wr) { return Math.max(0, Math.min(100, Math.round(100 * (0.7 * Math.min(hit / 0.9, 1) + 0.3 * Math.max(0, 1 - wr * 3))))); }
-function prettyModel(m) { return m.replace(/^claude-/, '').replace(/(\d+)-(\d+)/g, '$1.$2').split('-').map((w) => (/^[a-z]+$/.test(w) ? w[0].toUpperCase() + w.slice(1) : w)).join(' '); }
-function chipFor(w) { return w === 'claude' ? '<span class="chip claude">Claude can fix</span>' : w === 'you' ? '<span class="chip you">Your habit</span>' : w === 'info' ? '<span class="chip info">fyi</span>' : ''; }
-
-function findingHTML(f, s, clickable) {
-  const tag = clickable ? 'button' : 'div';
-  return `<${tag} class="finding${clickable ? '' : ' static'}" ${clickable ? `data-sid="${esc(s.id)}" type="button"` : ''}>
-    <span class="ico${f.who === 'claude' ? ' claude' : ''}">${icon(KIND_ICON[f.kind] || 'other', 24)}</span>
-    <span class="main"><span class="k">${esc(f.kind)} ${chipFor(f.who)}</span><span class="d" style="display:block">${esc(f.detail)}</span><span class="f" style="display:block">${esc(f.fix)}</span>${clickable ? `<span class="in" style="display:block">in "${esc(s.title)}"</span>` : ''}</span>
-    ${f.units ? `<span class="amt">${fmtU(f.units)}<small>units</small></span>` : ''}</${tag}>`;
-}
-
-function sessionHTML(s) {
-  const t = s.tok, cw = (t.cw5 || 0) + (t.cw1h || 0);
-  const extras = [`${s.prompts} prompt${s.prompts === 1 ? '' : 's'}`, `${s.calls} model calls`];
-  if (s.subCalls) extras.push(`${s.subCalls} in subagents (${pct(s.subShare)} of usage)`);
-  if (s.compactions) extras.push(`${s.compactions} compactions`);
-  if (s.branch) extras.push(`branch ${s.branch}`);
-  return `<details class="sess" id="s-${esc(s.id)}" data-sid="${esc(s.id)}"><summary>
-    <span class="t">${esc(s.title)}</span><span class="mini">${fmtDate(s.end)}</span><span class="mini">${fmtDur(s.minutes)}</span>
-    <span class="mini">${fmtU(s.cost)} units</span><span class="mini${s.hit < 0.7 ? ' bad' : ''}">cache ${pct(s.hit)}</span>
-    ${s.findings.length ? `<span class="mini bad">${s.findings.length} flag${s.findings.length > 1 ? 's' : ''}</span>` : ''}</summary>
-    <div class="sess-body"><div class="tiles">
-      <div><span>Uncached in</span><b>${(t.in || 0).toLocaleString()}</b></div><div><span>Cache writes</span><b>${cw.toLocaleString()}</b></div>
-      <div><span>Cache reads</span><b>${(t.cr || 0).toLocaleString()}</b></div><div><span>Output</span><b>${(t.out || 0).toLocaleString()}</b></div>
-      <div><span>Peak context</span><b>${s.peak.toLocaleString()}</b></div><div><span>Start context</span><b>${s.baseline.toLocaleString()}</b></div></div>
-    <div class="note">${esc(extras.join(' · '))}<br>Models: ${esc(s.models.map(([m, u]) => `${prettyModel(m)} ${pct(u)}`).join(', '))}${s.tools.length ? `<br>Tools: ${esc(s.tools.map(([n, c]) => `${n} ${c}`).join(', '))}` : ''}</div>
-    ${s.findings.map((f) => findingHTML(f, s, false)).join('')}</div></details>`;
-}
-
-function brief(ss, scope) {
-  const byP = {};
-  ss.forEach((s) => { (byP[s.project] = byP[s.project] || []).push(s); });
-  const parts = [];
-  Object.entries(byP).forEach(([p, list]) => {
-    const items = [];
-    const bases = list.map((s) => s.baseline).filter(Boolean).sort((a, b) => a - b);
-    const med = bases.length ? bases[Math.floor(bases.length / 2)] : 0;
-    if (med >= 30000) items.push(`Sessions here start with about ${kTok(med)} tokens loaded before any work. Review CLAUDE.md and anything it imports, and cut what isn't needed in every session. Then list the MCP servers, plugins and skills this setup loads, and point out any this project doesn't use.`);
-    const big = {};
-    list.forEach((s) => s.findings.forEach((f) => {
-      if (f.kind === 'Big tool result' && f.who === 'claude') {
-        const key = `${f.tool}|${f.target}`;
-        const e = big[key] = big[key] || { tool: f.tool, target: f.target || '(no target)', toks: 0, n: 0 };
-        e.toks = Math.max(e.toks, f.toks); e.n += 1;
-      }
-    }));
-    const groups = { Read: [], Bash: [], other: [] };
-    Object.values(big).sort((a, b) => b.toks - a.toks).forEach((e) => groups[e.tool === 'Read' ? 'Read' : e.tool === 'Bash' ? 'Bash' : 'other'].push(e));
-    const li = (e) => `   - ${e.tool === 'Read' || e.tool === 'Bash' ? '' : `${e.tool}: `}${e.target} (about ${kTok(e.toks)} tokens${e.n > 1 ? `, ${e.n} times` : ''})`;
-    if (groups.Read.length) items.push(`These files were read in full and were large:\n${groups.Read.slice(0, 6).map(li).join('\n')}\n   Add a CLAUDE.md rule to read them by line range, and a few lines outlining what is in each so a full read is rarely needed. If one is this big because it does too much, suggest how to split it.`);
-    if (groups.Bash.length) items.push(`These commands printed very long output:\n${groups.Bash.slice(0, 5).map(li).join('\n')}\n   Add a CLAUDE.md note on how to run each one quietly (a quiet flag, or piping through tail or grep), and use that form from now on.`);
-    if (groups.other.length) items.push(`These tool calls returned large results:\n${groups.other.slice(0, 5).map(li).join('\n')}\n   Add guidance for narrowing them, like tighter search patterns or result limits.`);
-    const rr = {};
-    list.forEach((s) => s.findings.forEach((f) => { if (f.kind === 'Re-read file') rr[f.target] = Math.max(rr[f.target] || 0, f.count); }));
-    const rre = Object.entries(rr).sort((a, b) => b[1] - a[1]).slice(0, 6);
-    if (rre.length) items.push(`These files were re-read many times in one session:\n${rre.map(([t, n]) => `   - ${t} (${n} times)`).join('\n')}\n   Add a short summary of each to CLAUDE.md covering what lives where.`);
-    const subs = list.filter((s) => s.findings.some((f) => f.kind === 'Subagent heavy')).length;
-    if (subs) items.push(`Subagents used most of the usage in ${subs} session${subs > 1 ? 's' : ''}. Add a CLAUDE.md rule: use subagents for wide searches across many files, and handle quick lookups directly.`);
-    if (!items.length) return;
-    const d0 = fmtDay(list.map((s) => s.start).sort()[0]), ends = list.map((s) => s.end).sort(), d1 = fmtDay(ends[ends.length - 1]);
-    const when = d0 === d1 ? `on ${d0}` : `from ${d0} to ${d1}`;
-    parts.push(`## ${base(p)}\nPath: ${p}\nBased on ${list.length} Claude Code session${list.length > 1 ? 's' : ''} ${when}.\n\n${items.map((t, i) => `${i + 1}. ${t}`).join('\n\n')}`);
-  });
-  if (!parts.length) return `# Claude Code usage review\n\nNothing in ${scope} needs changes from Claude right now.\n`;
-  return `# Claude Code usage review\n\nThese are patterns from my recent sessions that waste usage. Please make the changes below. Keep each new CLAUDE.md rule to one line, and show me the diff before committing.\n\n${parts.join('\n\n')}\n`;
-}
+const LOAD_ERROR = "Mallow couldn't load your history. Open Mallow with its launcher, then reload.";
+const prettyModel = (m) => m.replace(/^claude-/, '').replace(/(\d+)-(\d+)/g, '$1.$2').split('-').map((w) => (/^[a-z]+$/.test(w) ? w[0].toUpperCase() + w.slice(1) : w)).join(' ');
 
 export class History {
   constructor() {
-    this.report = null;
-    this.F = { range: '30', project: 'all', sort: 'new', q: '' };
-    this.showAll = new Set();          // projects whose full session list is expanded
+    this.F = { range: '30', project: 'all', sort: 'new', q: '' };     // in memory only
     this.started = false;
-    this.timer = 0;                    // the one progress timer while history is being read
-    this.briefText = '';
-    this.briefName = '';
+    this.visible = false;
+    this.timer = 0;              // the one poll timer while the index builds
     this.searchTimer = 0;
-    document.querySelectorAll('#range button').forEach((b) => b.addEventListener('click', () => { this.setRange(b.dataset.v); this.render(); }));
-    $('#fProject').addEventListener('change', (e) => { this.F.project = e.target.value; this.render(); });
-    $('#fSort').addEventListener('change', (e) => { this.F.sort = e.target.value; this.render(); });
+    this.summary = null;
+    this.limits = null;
+    this.gen = 0;                // bumped by every reload, so a slow answer for an old filter is dropped
+    this.pages = new Map();      // project path -> { items, total, loaded }
+    this.opener = null;
+    this.exportText = '';
+    this.exportName = '';
+    this.bind();
+  }
+
+  bind() {
+    document.querySelectorAll('#range button').forEach((b) => b.addEventListener('click', () => { this.setRange(b.dataset.v); this.reload(); }));
+    $('#fProject').addEventListener('change', (e) => { this.F.project = e.target.value; this.reload(); });
+    $('#fSort').addEventListener('change', (e) => { this.F.sort = e.target.value; this.pages.clear(); this.loadOpenProjects(this.gen); });
     $('#fQ').addEventListener('input', (e) => {
       clearTimeout(this.searchTimer);
-      this.searchTimer = setTimeout(() => { this.F.q = e.target.value.trim().toLowerCase(); this.render(); }, 200);
+      this.searchTimer = setTimeout(() => { this.F.q = e.target.value.trim(); this.reload(); }, 200);
     });
-    $('#sessions').addEventListener('click', (e) => {
-      const b = e.target.closest('[data-more]');
-      if (b) { this.showAll.add(b.dataset.more); this.render(); }
+    $('#exportAll').addEventListener('click', (e) => this.openExport(this.F.project === 'all' ? null : this.F.project, e.currentTarget));
+    $('#openSettings').addEventListener('click', () => $('#tab-settings').click());
+    $('#findings').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-sid]');
+      if (b) this.openSession(b.dataset.sid, b);
     });
-    $('#report').addEventListener('click', (e) => {
+    const projects = $('#projects');
+    projects.addEventListener('click', (e) => {
       const ex = e.target.closest('[data-export]');
-      if (ex) { this.openExport(ex.dataset.export); return; }
-      const fd = e.target.closest('button.finding[data-sid]');
-      if (!fd) return;
-      const d = document.getElementById(`s-${fd.dataset.sid}`);
-      if (d) { d.open = true; d.scrollIntoView({ block: 'start' }); d.classList.remove('flash'); void d.offsetWidth; d.classList.add('flash'); }
+      if (ex) { e.preventDefault(); this.openExport(ex.dataset.export, ex); return; }
+      const more = e.target.closest('[data-more]');
+      if (more) { this.showAll(more.dataset.more, more); return; }
+      const d = e.target.closest('[data-sid]');
+      if (d) this.openSession(d.dataset.sid, d);
     });
-    $('#exportAll').addEventListener('click', () => this.openExport(this.F.project === 'all' ? null : this.F.project));
+    projects.addEventListener('toggle', (e) => {
+      const det = e.target;
+      if (det.matches && det.matches('details.proj') && det.open && !this.pages.has(det.dataset.path)) this.loadProject(det, this.gen);
+    }, true);
+    $('#sdClose').addEventListener('click', () => $('#sessionDlg').close());
+    $('#sessionDlg').addEventListener('close', () => this.restoreFocus());
+    $('#exp').addEventListener('close', () => this.restoreFocus());
+    $('#expClose').addEventListener('click', () => $('#exp').close());
     $('#expCopy').addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText(this.briefText); } catch (e) { const t = $('#expText'); t.select(); document.execCommand('copy'); }
+      try { await navigator.clipboard.writeText(this.exportText); } catch (e) { const t = $('#expText'); t.select(); document.execCommand('copy'); }
       $('#expOk').textContent = 'Copied. Paste it into your project.';
     });
     $('#expDl').addEventListener('click', () => {
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([this.briefText], { type: 'text/markdown' }));
-      a.download = this.briefName;
+      a.href = URL.createObjectURL(new Blob([this.exportText], { type: 'text/markdown' }));
+      a.download = this.exportName;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-      $('#expOk').textContent = `Saved ${this.briefName}`;
+      $('#expOk').textContent = `Saved ${this.exportName}`;
     });
-    $('#expClose').addEventListener('click', () => $('#exp').close());
-  }
-
-  show() {
-    if (this.started) return;
-    this.started = true;
-    this.load();
-    setInterval(() => this.load(), 5 * 60 * 1000);
-  }
-
-  async load() {
-    clearTimeout(this.timer);
-    try {
-      this.report = await getReport();
-      const report = this.report;
-      const projects = [...new Set(report.sessions.map((s) => s.project))].sort((a, b) => base(a).localeCompare(base(b)));
-      const sel = $('#fProject'), cur = this.F.project;
-      sel.innerHTML = `<option value="all">All projects</option>${projects.map((p) => `<option value="${esc(p)}">${esc(base(p))}</option>`).join('')}`;
-      sel.value = projects.includes(cur) ? cur : 'all';
-      const now = Date.parse(report.generated);
-      if (!report.building && this.F.range === '30' && !report.sessions.some((s) => now - Date.parse(s.end) <= 30 * 864e5)) this.setRange('all');
-      this.render();
-      if (report.building) {
-        const p = report.progress || {};
-        if (p.total) $('#repLead').textContent = `Reading your session history: ${p.done.toLocaleString()} of ${p.total.toLocaleString()} files. Mallow saves what he reads, so this is quick next time.`;
-        this.timer = setTimeout(() => this.load(), 3000);
-      }
-    } catch (e) {
-      $('#repLead').textContent = 'Session history shows up here when Mallow is opened with its launcher.';
+    if (typeof ResizeObserver !== 'undefined') {
+      let w = 0;
+      new ResizeObserver(() => {
+        const now = $('#chartWrap').clientWidth;
+        if (now && Math.abs(now - w) > 2 && this.limits) { w = now; this.drawLimits(); }
+      }).observe($('#chartWrap'));
     }
-  }
-
-  filtered() {
-    const report = this.report, F = this.F;
-    if (!report) return [];
-    const now = Date.parse(report.generated);
-    return report.sessions.filter((s) => {
-      if (F.range !== 'all' && now - Date.parse(s.end) > (+F.range) * 864e5) return false;
-      if (F.project !== 'all' && s.project !== F.project) return false;
-      if (F.q && !`${s.title} ${s.project} ${s.branch}`.toLowerCase().includes(F.q)) return false;
-      return true;
-    });
-  }
-
-  render() {
-    const report = this.report, F = this.F;
-    if (!report) return;
-    const ss = this.filtered();
-    let cost = 0, waste = 0, cr = 0, den = 0;
-    ss.forEach((s) => { cost += s.cost; waste += s.waste; cr += s.tok.cr || 0; den += s.den; });
-    const hit = den ? cr / den : 0, wr = cost ? waste / cost : 0, score = thrift(hit, wr);
-    const label = F.range === 'all' ? 'all time' : `the last ${F.range} days`;
-    const none = !report.sessions.length;
-    $('#repLead').textContent = none ? `No Claude Code sessions yet. Mallow reads them from ${report.root || 'your .claude/projects folder'} as you use Claude Code.`
-      : ss.length ? `${ss.length} session${ss.length === 1 ? '' : 's'} from ${label}. Usage is in relative units: cached reads are cheap, cache writes and output cost more, and bigger models multiply it.`
-        : `No sessions from ${label}${F.q ? ' match your search' : ''}.`;
-    $('#dialV').textContent = ss.length ? score : '-';
-    $('#dialArc').setAttribute('stroke-dasharray', `${((ss.length ? score : 0) / 100) * 276.5} 277`);
-    $('#fHit').textContent = ss.length ? pct(hit) : '-';
-    $('#fUse').textContent = fmtU(cost);
-    $('#fWaste').textContent = fmtU(waste);
-    $('#fCount').textContent = ss.length;
-
-    const all = [];
-    ss.forEach((s) => s.findings.forEach((f) => all.push([f, s])));
-    const top = all.filter(([f]) => f.units > 0).sort((x, y) => y[0].units - x[0].units).slice(0, 8);
-    const kinds = {};
-    all.forEach(([f]) => { kinds[f.kind] = (kinds[f.kind] || 0) + 1; });
-    let h = top.length ? '' : `<div class="box-empty">${ss.length ? 'Nothing big to report here. Mallow approves.' : 'Nothing to show yet.'}</div>`;
-    top.forEach(([f, s]) => { h += findingHTML(f, s, true); });
-    const rest = Object.entries(kinds).filter(([k]) => !top.some(([f]) => f.kind === k));
-    if (rest.length) h += `<p class="also">Also seen: ${rest.map(([k, n]) => `${esc(k.toLowerCase())} (${n})`).join(', ')}. Open a session for details.</p>`;
-    $('#findings').innerHTML = h;
-
-    const byP = {};
-    ss.forEach((s) => { (byP[s.project] = byP[s.project] || []).push(s); });
-    const order = Object.entries(byP).sort((x, y) => y[1].reduce((t, s) => t + s.cost, 0) - x[1].reduce((t, s) => t + s.cost, 0));
-    const sorter = { new: (x, y) => Date.parse(y.end) - Date.parse(x.end), cost: (x, y) => y.cost - x.cost, waste: (x, y) => y.waste - x.waste }[F.sort];
-    const narrowed = F.range !== 'all' || F.q || F.project !== 'all';
-    h = order.length ? '' : `<div class="box-empty">${none ? 'Your sessions will be listed here.' : narrowed ? 'No sessions match. Try a wider range or clear the search.' : 'No sessions to show.'}</div>`;
-    order.forEach(([p, list]) => {
-      h += `<div class="proj"><div class="proj-head"><h3 title="${esc(p)}">${esc(base(p))}</h3><span class="mini">${fmtU(list.reduce((t, s) => t + s.cost, 0))} units</span><button type="button" class="btn small ghost" data-export="${esc(p)}">Export for Claude</button></div>`;
-      const sorted = list.sort(sorter), shown = this.showAll.has(p) ? sorted : sorted.slice(0, PAGE);
-      shown.forEach((s) => { h += sessionHTML(s); });
-      if (shown.length < sorted.length) h += `<button type="button" class="btn small ghost more" data-more="${esc(p)}">Show all ${sorted.length} sessions</button>`;
-      h += '</div>';
-    });
-    const open = new Set([...document.querySelectorAll('details.sess[open]')].map((d) => d.dataset.sid));   // keep open ones open
-    $('#sessions').innerHTML = h;
-    document.querySelectorAll('details.sess').forEach((d) => { if (open.has(d.dataset.sid)) d.open = true; });
   }
 
   setRange(v) {
@@ -222,15 +89,253 @@ export class History {
     document.querySelectorAll('#range button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === v)));
   }
 
-  openExport(project) {
-    const F = this.F;
-    const ss = project ? this.filtered().filter((s) => s.project === project) : this.filtered();
-    const scope = project ? base(project) : (F.project === 'all' ? 'all projects' : base(F.project));
-    this.briefText = brief(ss, scope);
-    this.briefName = `claude-usage-brief-${(project ? base(project) : F.project === 'all' ? 'all' : base(F.project)).replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.md`;
-    $('#expScope').textContent = `${scope} · ${ss.length} session${ss.length === 1 ? '' : 's'} · only fixes Claude can make`;
-    $('#expText').value = this.briefText;
+  /** The first call loads; each later one refreshes, so the tab is current when you come back to it. */
+  show() {
+    this.visible = true;
+    if (!this.started) {
+      this.started = true;
+      this.reload();
+      setInterval(() => { if ($('#panel-history') && !$('#panel-history').hidden) this.reload(true); }, 5 * 60 * 1000);
+    }
+  }
+
+  filters() { return { range: this.F.range, project: this.F.project, q: this.F.q }; }
+
+  async reload(quiet = false) {
+    clearTimeout(this.timer);
+    const gen = ++this.gen;
+    if (!quiet) this.pages.clear();
+    try {
+      const [summary, limits] = await Promise.all([getHistorySummary(this.filters()), getLimits(this.F.range).catch(() => null)]);
+      if (gen !== this.gen) return;
+      this.summary = summary;
+      this.limits = limits;
+      this.error(false);
+      this.drawSummary();
+      this.drawLimits();
+      if (quiet) this.pages.clear();
+      await this.drawProjects(gen);
+      if (gen !== this.gen) return;
+      document.documentElement.dataset.historyReady = '1';
+      if (summary.building) this.timer = setTimeout(() => this.poll(), 2000);
+    } catch (e) {
+      if (gen !== this.gen) return;
+      this.error(true);
+      document.documentElement.dataset.historyReady = '1';
+    }
+  }
+
+  /** While the index builds: refresh the summary only (cheap), until it settles. */
+  async poll() {
+    const gen = this.gen;
+    try {
+      const summary = await getHistorySummary(this.filters());
+      if (gen !== this.gen) return;
+      this.summary = summary;
+      this.drawSummary();
+      if (summary.building) this.timer = setTimeout(() => this.poll(), 2000);
+      else this.reload(true);
+    } catch (e) {
+      if (gen === this.gen) this.timer = setTimeout(() => this.poll(), 4000);
+    }
+  }
+
+  error(on) {
+    const e = $('#hError');
+    e.hidden = !on;
+    e.textContent = on ? LOAD_ERROR : '';
+    if (on) $('#repLead').textContent = '';
+  }
+
+  drawSummary() {
+    const s = this.summary;
+    const t = s.totals || {};
+    $('#repLead').textContent = leadText(s);
+    const prog = [progressText(s), firstRunNote(s)].filter(Boolean);
+    const box = $('#hProgress');
+    box.hidden = !prog.length;
+    box.innerHTML = prog.map((x) => `<span>${esc(x)}</span>`).join('');
+    $('#tSessions').textContent = String(t.sessions ?? 0);
+    $('#tUsd').textContent = t.sessions ? fmtUsd(t.usd, t.unpricedSessions > 0) : '-';
+    $('#tHit').textContent = t.sessions ? pct(t.hit) : '-';
+    $('#costNote').textContent = s.empty ? '' : costNote(t, s.pricing);
+
+    const sel = $('#fProject');
+    const projects = s.projects || [];
+    sel.innerHTML = `<option value="all">All projects</option>${projects.map((p) => `<option value="${esc(p.path)}">${esc(p.name)}</option>`).join('')}`;
+    if (this.F.project !== 'all' && !projects.some((p) => p.path === this.F.project)) this.F.project = 'all';
+    sel.value = this.F.project;
+
+    const f = $('#findings');
+    const list = s.findings || [];
+    f.innerHTML = list.length ? list.map((x) => this.findingHTML(x)).join('')
+      : `<p class="box-empty">${s.empty ? 'Nothing to show yet.' : 'Nothing big to report in this range.'}</p>`;
+  }
+
+  findingHTML(x) {
+    const v = findingView(x);
+    const money = x.usd !== null && x.usd !== undefined;
+    const amt = money ? v.amount : `${kTok(x.tokens || 0)} tokens`;
+    return `<article class="finding"><span class="f-ico">${icon(kindIcon(x.kind), 22, 'currentColor')}</span>
+      <div class="f-main"><h3 class="f-k">${esc(v.title)}</h3><p class="f-d">${esc(v.detail)}</p><p class="f-fix">${esc(v.fix)}</p>
+        <p class="f-where">${esc(v.in)}${v.more ? ` <span>${esc(v.more)}</span>` : ''}</p></div>
+      <div class="f-side"><span class="f-amt">${esc(amt)}</span>${money ? '<span class="f-cap">API-equivalent</span>' : ''}
+        <button type="button" class="btn-s" data-sid="${esc(x.sid)}" aria-label="Open session: ${esc(x.title)}">Open session</button></div></article>`;
+  }
+
+  /* ---------------------------------------------------------------- plan limits */
+  drawLimits() {
+    const lim = this.limits;
+    const days = (lim && lim.days) || [];
+    const has = days.some((d) => typeof d.fiveHour === 'number' || typeof d.sevenDay === 'number');
+    const svg = $('#limitChart');
+    $('#limitEmpty').hidden = has;
+    $('#limitEmptyText').textContent = limitsLead(has ? { samples: 1 } : { samples: 0 });
+    svg.toggleAttribute('hidden', !has);
+    $('#limTable').hidden = !has;
+    $('#limTip').hidden = true;
+    $('#chartWrap').hidden = !has;
+    $('#limSummary').textContent = has ? this.limitSummary(days) : '';
+    if (!has) { svg.replaceChildren(); $('#limRows').replaceChildren(); return; }
+    drawChart(svg, $('#limTip'), days, { width: $('#chartWrap').clientWidth });
+    $('#limRows').innerHTML = [...days].reverse().map((d) => {
+      const c = (v) => (typeof v === 'number' ? `${Math.round(v)}%` : 'no reading');
+      return `<tr><th scope="row">${esc(dayLabel({ day: d.day }).replace(': no reading', ''))}</th><td>${c(d.fiveHour)}</td><td>${c(d.sevenDay)}</td></tr>`;
+    }).join('');
+  }
+
+  limitSummary(days) {
+    const top = (k) => days.reduce((b, d) => (typeof d[k] === 'number' && (!b || d[k] > b[k]) ? d : b), null);
+    const a = top('fiveHour'), w = top('sevenDay');
+    const on = (d) => dayLabel({ day: d.day }).replace(': no reading', '');
+    const out = [];
+    if (a) out.push(`Highest 5-hour use was ${Math.round(a.fiveHour)}% on ${on(a)}`);
+    if (w) out.push(`highest weekly use was ${Math.round(w.sevenDay)}% on ${on(w)}`);
+    const s = out.join(', ');
+    return s ? `${s[0].toUpperCase()}${s.slice(1)}.` : '';
+  }
+
+  /* ---------------------------------------------------------------- projects and their sessions */
+  async drawProjects(gen) {
+    const rows = this.summary.projects || [];
+    const box = $('#projects');
+    if (!rows.length) {
+      box.innerHTML = `<p class="box-empty">${this.summary.empty ? 'Your sessions will be listed here.' : 'No sessions match. Try a wider range or clear the search.'}</p>`;
+      return;
+    }
+    const openFirst = this.F.project !== 'all' ? rows.filter((p) => p.path === this.F.project) : rows.slice(0, 3);
+    const openSet = new Set(openFirst.map((p) => p.path));
+    box.innerHTML = rows.map((p) => {
+      const unp = p.unpriced > 0;
+      return `<details class="proj" data-path="${esc(p.path)}"${openSet.has(p.path) ? ' open' : ''}>
+        <summary><span class="p-name" title="${esc(p.path)}">${esc(p.name)}</span>
+          <span class="p-fig"><b>${esc(fmtUsd(p.usd, unp && p.usd > 0))}</b> API-equivalent</span>
+          <span class="p-fig">${esc(plural(p.sessions, 'session'))}</span>
+          <button type="button" class="btn-s" data-export="${esc(p.path)}" aria-label="Export for Claude: ${esc(p.name)}">Export for Claude</button></summary>
+        <div class="p-body"><div class="p-rows" data-rows></div></div></details>`;
+    }).join('');
+    await this.loadOpenProjects(gen);
+  }
+
+  async loadOpenProjects(gen) {
+    const open = [...document.querySelectorAll('#projects details.proj[open]')];
+    await Promise.all(open.map((d) => this.loadProject(d, gen)));
+  }
+
+  async loadProject(det, gen, offset = 0, limit = PAGE) {
+    const path = det.dataset.path;
+    const rowsEl = det.querySelector('[data-rows]');
+    try {
+      const r = await getHistorySessions({ ...this.filters(), project: path, sort: this.F.sort, offset, limit });
+      if (gen !== this.gen) return;
+      const prev = offset ? this.pages.get(path) : null;
+      const items = prev ? prev.items.concat(r.items) : r.items;
+      this.pages.set(path, { items, total: r.total });
+      this.drawRows(rowsEl, path, items, r.total);
+    } catch (e) {
+      if (gen === this.gen) rowsEl.innerHTML = `<p class="box-empty">${esc(LOAD_ERROR)}</p>`;
+    }
+  }
+
+  drawRows(rowsEl, path, items, total) {
+    rowsEl.innerHTML = items.map((it) => {
+      const v = sessionRowView(it);
+      return `<div class="sess-row"><span class="sr-t" title="${esc(it.title)}">${esc(v.title)}</span>
+        <span class="sr-m"><span>${esc(v.when)}</span><span>${esc(v.dur)}</span><span class="sr-usd">${esc(v.usd)}</span>
+        <span${v.hitBad ? ' class="bad"' : ''}>cache ${esc(v.hit)}</span>${v.flags ? `<span class="bad">${esc(v.flags)}</span>` : ''}</span>
+        <button type="button" class="btn-s" data-sid="${esc(it.id)}" aria-label="Details: ${esc(it.title)}">Details</button></div>`;
+    }).join('') + (items.length < total ? `<button type="button" class="rows-more" data-more="${esc(path)}">Show all ${total} sessions</button>` : '');
+  }
+
+  async showAll(path, btn) {
+    const det = btn.closest('details.proj');
+    const have = (this.pages.get(path) || { items: [] }).items.length;
+    btn.disabled = true;
+    btn.textContent = 'Loading';
+    await this.loadProject(det, this.gen, have, 100);
+    while (true) {
+      const p = this.pages.get(path);
+      if (!p || p.items.length >= p.total) break;
+      await this.loadProject(det, this.gen, p.items.length, 100);
+    }
+  }
+
+  /* ---------------------------------------------------------------- dialogs */
+  restoreFocus() {
+    const o = this.opener;
+    this.opener = null;
+    if (o && o.isConnected) o.focus();
+  }
+
+  async openSession(id, opener) {
+    this.opener = opener;
+    const dlg = $('#sessionDlg');
+    $('#sdTitle').textContent = 'Session';
+    $('#sdBody').innerHTML = '<p class="h-note">Loading.</p>';
+    dlg.showModal();
+    $('#sdTitle').focus();
+    try {
+      const { session: s } = await getHistorySession(id);
+      $('#sdTitle').textContent = s.title;
+      $('#sdBody').innerHTML = this.sessionHTML(s);
+    } catch (e) {
+      $('#sdBody').innerHTML = `<p class="h-error">${esc(LOAD_ERROR)}</p>`;
+    }
+  }
+
+  sessionHTML(s) {
+    const t = s.tok || {};
+    const cw = (t.cw5 || 0) + (t.cw1h || 0);
+    const tile = (l, v) => `<div class="m"><div class="m-l">${l}</div><div class="m-v">${(v || 0).toLocaleString('en-US')}</div></div>`;
+    const bits = [plural(s.prompts || 0, 'prompt'), `${(s.calls || 0).toLocaleString('en-US')} model calls`, fmtDur(s.minutes)];
+    if (s.subCalls) bits.push(`${s.subCalls} in subagents (${pct(s.subShare)} of usage)`);
+    if (s.compactions) bits.push(plural(s.compactions, 'compaction'));
+    const money = s.usd === null || s.usd === undefined ? 'No price for this model, so no dollar figure' : `${fmtUsd(s.usd, s.unpriced)} API-equivalent cost`;
+    const where = [esc(s.project)].concat(s.branch ? [`branch ${esc(s.branch)}`] : []).join(', ');
+    return `<p class="h-note">${where}</p><p class="sd-line">${esc(fmtDate(s.end))}: ${esc(money)}, cache hits ${pct(s.hit)}</p>
+      <div class="sd-tiles">${tile('Uncached input', t.in)}${tile('Cache writes', cw)}${tile('Cache reads', t.cr)}${tile('Output', t.out)}${tile('Peak context', s.peak)}${tile('Start context', s.baseline)}</div>
+      <p class="h-note">${esc(bits.join(', '))}</p>
+      ${(s.models || []).length ? `<p class="h-note"><b>Models</b> ${esc(s.models.map(([m, u]) => `${prettyModel(m)} ${pct(u)}`).join(', '))}</p>` : ''}
+      ${(s.tools || []).length ? `<p class="h-note"><b>Tools</b> ${esc(s.tools.map(([n, c]) => `${n} ${c}`).join(', '))}</p>` : ''}
+      ${(s.findings || []).length ? `<h4 class="sd-h">Findings</h4>${s.findings.map((f) => `<div class="sd-find"><b>${esc(f.kind)}</b> <span class="f-amt-s">${esc(f.usd === null || f.usd === undefined ? `${kTok(f.tokens || 0)} tokens` : fmtUsd(f.usd))}</span><p class="f-d">${esc(f.detail)}</p><p class="f-fix">${esc(f.fix)}</p></div>`).join('')}` : ''}`;
+  }
+
+  async openExport(project, opener) {
+    this.opener = opener;
+    const dlg = $('#exp');
+    $('#expScope').textContent = 'Preparing the brief.';
+    $('#expText').value = '';
     $('#expOk').textContent = '';
-    $('#exp').showModal();
+    dlg.showModal();
+    $('#expTitle').focus();
+    try {
+      const r = await getHistoryExport({ ...this.filters(), project: project || 'all' });
+      this.exportText = r.text;
+      this.exportName = r.name;
+      $('#expScope').textContent = `${r.scope}, ${plural(r.sessions, 'session')}, only fixes Claude can make`;
+      $('#expText').value = r.text;
+    } catch (e) {
+      $('#expScope').textContent = LOAD_ERROR;
+    }
   }
 }

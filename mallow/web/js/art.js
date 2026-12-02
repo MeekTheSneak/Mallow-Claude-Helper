@@ -159,6 +159,7 @@ export const ICONS = {
   think: '<path d="M7 17a5 5 0 1 1 3-9 5 5 0 0 1 9 3 4 4 0 0 1-2 6z"/><circle cx="6" cy="21" r="1.2"/>',
   other: '<circle cx="12" cy="12" r="8"/><path d="M12 8v5l3 2"/>',
   note: '<path d="M12 3.5 2.8 20h18.4z"/><path d="M12 10v4.5"/><path d="M12 17.5v.01"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   timer: '<circle cx="12" cy="13.5" r="7.5"/><path d="M12 10v3.5l2.5 1.5M10 2.5h4"/>',
 };
 export function icon(kind, size = 20, color = INK) {

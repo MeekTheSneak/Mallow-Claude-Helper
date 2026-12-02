@@ -46,15 +46,28 @@ class PageLogic(unittest.TestCase):
 class RemovedNames(unittest.TestCase):
     """Phase 4 took units, the Thrift score and /api/report out of the page."""
 
-    # history.js is the batch B stub until Task 10 rewrites it; Task 10 removes this exception.
-    STILL_OLD = {"history.js"}
-
     def test_no_removed_names_in_page_js(self):
         banned = re.compile(r"thrift|getReport|/api/report|\bunits\b", re.I)
         for js in sorted((WEB / "js").glob("*.js")):
-            if js.name in self.STILL_OLD:
-                continue
             text = js.read_text(encoding="utf-8")
             text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)           # comments may say "scene units"
             text = re.sub(r"(?m)^\s*//.*$|\s//\s.*$", "", text)
             self.assertIsNone(banned.search(text), f"{js.name} still uses a removed name: {banned.search(text)}")
+
+
+class TabContract(unittest.TestCase):
+    """The ids the page check and the tab scripts rely on (phase 4, Tasks 10 and 11)."""
+
+    def test_history_dom_contract(self):
+        html = (WEB / "index.html").read_text(encoding="utf-8")
+        for needed in ("hTotals", "findings", "projects", "sessions", "sessionDlg", "exp", "limitEmpty", "limitChart",
+                       "range", "fProject", "fSort", "fQ", "exportAll"):
+            self.assertIn(f'id="{needed}"', html)
+        js = (WEB / "js" / "history.js").read_text(encoding="utf-8")
+        self.assertIn("historyReady", js)
+        self.assertIn("showModal", js)
+
+    def test_history_page_copy_has_no_removed_words(self):
+        html = (WEB / "index.html").read_text(encoding="utf-8")
+        for word in ("Thrift", "Wasted", "units", "you paid", "—"):
+            self.assertNotIn(word, html)
