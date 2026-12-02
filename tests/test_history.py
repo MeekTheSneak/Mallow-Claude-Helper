@@ -13,15 +13,142 @@ def five_turns(sid="s1", cwd="/p"):
     return t
 
 
+def load(sandbox, sid="s1"):
+    return history.analyze(transcripts.load_sessions(sandbox.projects)[sid])
+
+
 class Analyze(Sandbox):
-    def test_cost_and_prompts(self):
+    def test_session_cost_in_dollars(self):
         five_turns().write(self.projects / "-p" / "s1.jsonl")
-        a = history.analyze(transcripts.load_sessions(self.projects)["s1"])
-        # opus multiplier 5; per call: 5 input + 1000 * 1.25 cache write + cr * 0.1 cache read + 100 * 5 output
-        expected = sum(5 * (5 + 1250 + 20000 * i * 0.1 + 500) for i in range(5))
-        self.assertEqual(a["cost"], round(expected))
+        a = load(self)
+        self.assertAlmostEqual(a["usd"], 0.0751, 9)        # each call (20 + 5000 + 4000*i + 2000) / 1e6
         self.assertEqual(a["prompts"], 5)
         self.assertEqual(a["title"], "task 0")
+        self.assertFalse(a["unpriced"])
+        self.assertEqual(a["unpricedModels"], [])
+        self.assertEqual(a["models"], [["claude-opus-5-5", 1.0]])
+
+    def test_old_unit_fields_are_gone(self):
+        five_turns().write(self.projects / "-p" / "s1.jsonl")
+        a = load(self)
+        for k in ("cost", "waste", "mood"):
+            self.assertNotIn(k, a)
+        for name in ("WEIGHTS", "MODEL_MULT", "DEFAULT_MULT", "model_mult", "call_cost", "mood_for"):
+            self.assertFalse(hasattr(history, name), name)
+
+    def test_unknown_model_has_no_figure(self):
+        t = Transcript(model="claude-3-5-haiku-20241022")
+        t.prompt("go")
+        t.reply("ok")
+        t.write(self.projects / "-p" / "s1.jsonl")
+        a = load(self)
+        self.assertIsNone(a["usd"])
+        self.assertTrue(a["unpriced"])
+        self.assertEqual(a["unpricedModels"], ["claude-3-5-haiku-20241022"])
+        self.assertEqual(a["tok"]["cr"], 20000)
+
+    def test_mixed_session_is_a_lower_bound(self):
+        t = Transcript()
+        t.prompt("go")
+        for _ in range(3):
+            t.reply("ok")
+        t.model = "claude-3-5-haiku-20241022"
+        t.reply("ok")
+        t.write(self.projects / "-p" / "s1.jsonl")
+        a = load(self)
+        self.assertAlmostEqual(a["usd"], 3 * (20 + 5000 + 4000 + 2000) / 1e6, 9)
+        self.assertTrue(a["unpriced"])
+
+    def test_synthetic_rows_do_not_make_a_session_unpriced(self):
+        t = Transcript()
+        t.prompt("go")
+        t.reply("ok")
+        t.model = "<synthetic>"
+        t.reply("oops", usage=Transcript.usage(inp=0, cw=0, cr=0, out=0))
+        t.write(self.projects / "-p" / "s1.jsonl")
+        a = load(self)
+        self.assertFalse(a["unpriced"])
+        self.assertIsNotNone(a["usd"])
+
+    def test_cold_cache_finding_in_dollars(self):
+        t = Transcript()
+        t.prompt("go")
+        t.reply("ok")
+        t.prompt("back", after=600)
+        t.reply("ok", usage=Transcript.usage(cw=30000, cr=0))
+        t.write(self.projects / "-p" / "s1.jsonl")
+        f = [x for x in load(self)["findings"] if x["kind"] == "Cold cache"]
+        self.assertEqual(len(f), 1)
+        self.assertAlmostEqual(f[0]["usd"], 0.144, 9)
+        self.assertEqual(f[0]["tokens"], 30000)
+        self.assertTrue(f[0]["fix"].startswith("Reply within 5 minutes"))
+        self.assertEqual(f[0]["who"], "you")
+
+    def test_big_tool_result_finding_in_dollars(self):
+        t = Transcript()
+        t.prompt("go")
+        t.result(t.tool("Bash", {"command": "npm test"}), "x" * 100_000)
+        for _ in range(3):
+            t.reply("ok")
+        t.write(self.projects / "-p" / "s1.jsonl")
+        f = [x for x in load(self)["findings"] if x["kind"] == "Big tool result"]
+        self.assertEqual(len(f), 1)
+        self.assertAlmostEqual(f[0]["usd"], 0.14, 9)
+        self.assertEqual(f[0]["tokens"], 100000)
+        self.assertEqual(f[0]["fix"], "Pipe the output through tail or grep, or use a quiet flag.")
+
+    def test_heavy_start_finding_in_dollars(self):
+        t = Transcript()
+        t.prompt("go")
+        t.reply("ok", usage=Transcript.usage(inp=0, cw=0, cr=40000))
+        for _ in range(4):
+            t.reply("ok", usage=Transcript.usage(inp=0, cw=0, cr=40000))
+        t.write(self.projects / "-p" / "s1.jsonl")
+        f = [x for x in load(self)["findings"] if x["kind"] == "Heavy start"]
+        self.assertEqual(len(f), 1)
+        self.assertAlmostEqual(f[0]["usd"], 0.232, 9)
+        self.assertEqual(f[0]["tokens"], 40000 * 5)
+
+    def test_unpriced_findings_have_no_dollars_but_still_exist(self):
+        t = Transcript(model="claude-3-5-haiku-20241022")
+        t.prompt("go")
+        t.reply("ok")
+        t.prompt("back", after=600)
+        t.reply("ok", usage=Transcript.usage(cw=30000, cr=0))
+        t.write(self.projects / "-p" / "s1.jsonl")
+        f = [x for x in load(self)["findings"] if x["kind"] == "Cold cache"]
+        self.assertEqual(len(f), 1)
+        self.assertIsNone(f[0]["usd"])
+
+    def test_every_fix_is_one_short_line(self):
+        t = Transcript()
+        t.prompt("go")
+        t.reply("ok", usage=Transcript.usage(inp=0, cw=0, cr=40000))     # heavy start
+        _reads = [t.result(t.tool("Read", {"file_path": "/p/big.py"})) for _ in range(3)]
+        t.result(t.tool("Bash", {"command": "npm test"}), "x" * 100_000)  # big main result
+        t.compact()
+        t.compact()
+        t.prompt("back", after=700)
+        t.reply("ok", usage=Transcript.usage(cw=30000, cr=0))              # cold cache
+        t.write(self.projects / "-p" / "s1.jsonl")
+        sub = Transcript()
+        sub.prompt("look")
+        for _ in range(11):
+            sub.reply("ok", usage=Transcript.usage(cr=500000))
+        sub.result(sub.tool("Read", {"file_path": "/p/huge.txt"}), "y" * 100_000)   # big result inside a subagent
+        sub.write(self.projects / "-p" / "s1" / "subagents" / "agent-1.jsonl")
+        findings = load(self)["findings"]
+        self.assertEqual({f["kind"] for f in findings},
+                         {"Cold cache", "Big tool result", "Re-read file", "Heavy start", "Long session", "Subagent heavy"})
+        self.assertEqual({f["who"] for f in findings if f["kind"] == "Big tool result"}, {"claude", "info"})
+        for f in findings:
+            self.assertNotIn(chr(10), f["fix"])
+            self.assertLessEqual(len(f["fix"]), 140)
+            self.assertNotIn(chr(0x2014), f["fix"])
+        usds = [f["usd"] for f in findings]
+        known = [u for u in usds if u is not None]
+        self.assertEqual(known, sorted(known, reverse=True))
+        self.assertEqual(usds[:len(known)], known)                            # None sorts last
 
     def test_reread_finding_uses_the_strict_rule(self):
         t = Transcript()
@@ -29,10 +156,11 @@ class Analyze(Sandbox):
         for _ in range(3):
             t.result(t.tool("Read", {"file_path": "/p/big.py"}))
         t.write(self.projects / "-p" / "s1.jsonl")
-        a = history.analyze(transcripts.load_sessions(self.projects)["s1"])
-        found = [f for f in a["findings"] if f["kind"] == "Re-read file"]
+        found = [f for f in load(self)["findings"] if f["kind"] == "Re-read file"]
         self.assertEqual(len(found), 1)
         self.assertIn("in full 3 times", found[0]["detail"])
+        self.assertIsNone(found[0]["usd"])
+        self.assertEqual(found[0]["tokens"], 0)
 
 
 class Index(Sandbox):
@@ -44,8 +172,8 @@ class Index(Sandbox):
         five_turns("s2", "/q").write(self.projects / "-q" / "s2.jsonl")
         ix = self.idx()
         self.assertTrue(ix.refresh())
-        got = {s["id"]: s["cost"] for s in ix.report()["sessions"]}
-        full = {sid: history.analyze(s)["cost"] for sid, s in transcripts.load_sessions(self.projects).items()}
+        got = {s["id"]: s["usd"] for s in ix.analyses()}
+        full = {sid: history.analyze(s)["usd"] for sid, s in transcripts.load_sessions(self.projects).items()}
         self.assertEqual(got, full)
 
     def test_warm_start_parses_nothing(self):
@@ -57,7 +185,7 @@ class Index(Sandbox):
         try:
             ix = self.idx()
             self.assertFalse(ix.refresh())
-            self.assertEqual(len(ix.report()["sessions"]), 1)
+            self.assertEqual(len(ix.analyses()), 1)
         finally:
             history.parse_file = real
         self.assertEqual(calls, [])
@@ -70,13 +198,13 @@ class Index(Sandbox):
         sub.write(self.projects / "-p" / "s1" / "subagents" / "agent-1.jsonl")
         ix = self.idx()
         ix.refresh()
-        before = ix.report()["sessions"][0]["calls"]
+        before = ix.analyses()[0]["calls"]
         more = Transcript("s1")
         more.prompt("again")
         more.reply("ok")
         more.write(p)
         self.assertTrue(ix.refresh())
-        s = ix.report()["sessions"][0]
+        s = ix.analyses()[0]
         self.assertEqual(s["calls"], before + 1)
         self.assertEqual(s["subCalls"], 1)          # the unchanged subagent file was read again with it
 
@@ -86,7 +214,7 @@ class Index(Sandbox):
         ix.refresh()
         p.unlink()
         self.assertTrue(ix.refresh())
-        self.assertEqual(ix.report()["sessions"], [])
+        self.assertEqual(ix.analyses(), [])
 
     def test_damaged_index_is_rebuilt(self):
         five_turns().write(self.projects / "-p" / "s1.jsonl")
@@ -94,7 +222,7 @@ class Index(Sandbox):
         (self.home / ".mallow" / "index.json").write_text("{garbage", encoding="utf-8")
         ix = self.idx()
         self.assertTrue(ix.refresh())
-        self.assertEqual(len(ix.report()["sessions"]), 1)
+        self.assertEqual(len(ix.analyses()), 1)
 
     def test_refresh_async_shows_progress_then_finishes(self):
         five_turns().write(self.projects / "-p" / "s1.jsonl")
@@ -119,7 +247,7 @@ class Speed(Sandbox):
         t0 = time.perf_counter()
         ix = history.HistoryIndex(self.projects, index_path)
         self.assertFalse(ix.refresh())
-        n = len(ix.report()["sessions"])
+        n = len(ix.analyses())
         elapsed = time.perf_counter() - t0
         self.assertEqual(n, 1000)
         self.assertLess(elapsed, 2.0)

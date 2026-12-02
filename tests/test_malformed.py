@@ -143,7 +143,7 @@ class Malformed(Sandbox):
         ix = history.HistoryIndex(self.projects, self.home / ".mallow" / "index.json")
         self.assertTrue(ix.refresh())
         self.assertTrue((self.home / ".mallow" / "index.json").exists())
-        ids = {s["id"] for s in ix.report()["sessions"]}
+        ids = {s["id"] for s in ix.analyses()}
         self.assertIn("good", ids)
         for i, case in enumerate(CASES):
             if case is case_session_id_list:             # its bad line files under the file name instead
@@ -176,8 +176,8 @@ class Malformed(Sandbox):
         ix = history.HistoryIndex(self.projects, self.home / ".mallow" / "index.json")
         with mock.patch.object(history, "parse_file", flaky), contextlib.redirect_stdout(io.StringIO()):
             self.assertTrue(ix.refresh())
-            self.assertIn("good", {s["id"] for s in ix.report()["sessions"]})
-            self.assertNotIn("c0", {s["id"] for s in ix.report()["sessions"]})
+            self.assertIn("good", {s["id"] for s in ix.analyses()})
+            self.assertNotIn("c0", {s["id"] for s in ix.analyses()})
             self.assertFalse(ix.refresh())
         self.assertEqual(calls.count("c0.jsonl"), 1)
 
@@ -193,7 +193,7 @@ class Malformed(Sandbox):
         ix = history.HistoryIndex(self.projects, self.home / ".mallow" / "index.json")
         with mock.patch.object(history, "analyze", flaky), contextlib.redirect_stdout(io.StringIO()):
             self.assertTrue(ix.refresh())
-        ids = {s["id"] for s in ix.report()["sessions"]}
+        ids = {s["id"] for s in ix.analyses()}
         self.assertIn("good", ids)
         self.assertNotIn("c0", ids)
 

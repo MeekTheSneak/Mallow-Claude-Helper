@@ -9,46 +9,32 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import paths
-from .transcripts import CHARS_PER_TOKEN, merge_pieces, parse_file
+from . import paths, pricing
+from .transcripts import BIG_RESULT_TOKENS, CHARS_PER_TOKEN, merge_pieces, parse_file
 
-# 1 unit = 1 uncached input token on a Haiku-class model. Compares sessions with each other; not a bill.
-WEIGHTS = {"input": 1.0, "cache_write_5m": 1.25, "cache_write_1h": 2.0, "cache_read": 0.1, "output": 5.0}
-MODEL_MULT = [("haiku", 1.0), ("sonnet", 3.0), ("opus", 5.0)]
-DEFAULT_MULT = 5.0
 COLD_WRITE_MIN = 20_000
-BIG_RESULT_TOKENS = 5_000
 HEAVY_BASELINE = 30_000
 INDEX_VERSION = 1
 FRESH_SECONDS = 60
 
-def model_mult(model):
-    m = (model or "").lower()
-    for key, mult in MODEL_MULT:
-        if key in m:
-            return mult
-    return DEFAULT_MULT
-
-
-def call_cost(c):
-    return model_mult(c["model"]) * (
-        c["in"] * WEIGHTS["input"] + c["cw5"] * WEIGHTS["cache_write_5m"]
-        + c["cw1h"] * WEIGHTS["cache_write_1h"] + c["cr"] * WEIGHTS["cache_read"]
-        + c["out"] * WEIGHTS["output"])
+BIG_FIXES = {
+    "Read": "Read it by line range, or add a short outline of the file to CLAUDE.md.",
+    "Bash": "Pipe the output through tail or grep, or use a quiet flag.",
+    "PowerShell": "Pipe it through Select-Object -Last or Select-String, or use a quiet flag.",
+}
+BIG_FIX_OTHER = "Narrow the request: a tighter pattern or a result limit."
 
 
 def ctx(c):
     return c["in"] + c["cw5"] + c["cw1h"] + c["cr"]
 
 
-def mood_for(hit, waste_ratio):
-    if waste_ratio > 0.25:
-        return "stuffed"
-    if hit < 0.7 or waste_ratio > 0.10:
-        return "worried"
-    if hit >= 0.85 and waste_ratio < 0.05:
-        return "happy"
-    return "okay"
+def _tokens(c):
+    return ctx(c) + c["out"]
+
+
+def _price(c):
+    return pricing.price_for(c["model"], ctx(c))
 
 
 def analyze(s):
@@ -60,33 +46,40 @@ def analyze(s):
     for c in calls:
         for k in ("in", "cw5", "cw1h", "cr", "out"):
             tot[k] += c[k]
-    cost = sum(call_cost(c) for c in calls)
-    sub_cost = sum(call_cost(c) for c in subs)
+    usds = [(c, pricing.call_usd(c)) for c in calls]
+    with_tokens = [(c, u) for c, u in usds if _tokens(c)]
+    priced = [u for _c, u in with_tokens if u is not None]
+    unpriced_models = sorted({c["model"] for c, u in with_tokens if u is None})
+    unpriced = bool(unpriced_models)
+    usd = round(sum(priced), 6) if priced or not with_tokens else None
+    by_usd = not unpriced and bool(usd)
+    weight = {id(c): (u or 0.0) if by_usd else _tokens(c) for c, u in usds}
+    total_w = sum(weight.values())
+    sub_w = sum(weight[id(c)] for c in subs)
     denom = tot["in"] + tot["cw5"] + tot["cw1h"] + tot["cr"]
     hit = (tot["cr"] / denom) if denom else 0.0
     baseline = ctx(main[0]) if main else 0
     mix = Counter()
     for c in calls:
-        mix[c["model"]] += call_cost(c)
+        mix[c["model"]] += weight[id(c)]
+    main_price = _price(main[0]) if main else None
 
     for prev, cur in zip(main, main[1:]):
         gap = (cur["ts"] - prev["ts"]).total_seconds() / 60
         written = cur["cw5"] + cur["cw1h"]
-        ttl = 60 if cur["cw1h"] > cur["cw5"] else 5
+        long_ttl = cur["cw1h"] > cur["cw5"]
+        ttl = 60 if long_ttl else 5
         if written >= COLD_WRITE_MIN and gap > ttl:
-            m = model_mult(cur["model"])
-            wasted = m * (cur["cw5"] * (WEIGHTS["cache_write_5m"] - WEIGHTS["cache_read"])
-                          + cur["cw1h"] * (WEIGHTS["cache_write_1h"] - WEIGHTS["cache_read"]))
+            p = _price(cur)
+            wasted = (cur["cw5"] * (p.cw5 - p.cr) + cur["cw1h"] * (p.cw1h - p.cr)) / 1e6 if p else None
             f.append({
-                "kind": "Cold cache", "who": "you", "units": wasted,
+                "kind": "Cold cache", "who": "you", "usd": wasted, "tokens": written,
                 "detail": f"A {int(gap)} minute break, then {written:,} tokens had to be cached again",
-                "fix": f"The cache expires after about {ttl} minutes, so the next message re-sent the whole conversation at full price. "
-                       "Come back sooner, or start a new session with a short handoff note.",
+                "fix": f"Reply within {'1 hour' if long_ttl else '5 minutes'}, or start fresh with a short handoff note.",
             })
 
     compact_times = sorted(s.compactions)
     main_times = [c["ts"] for c in main]
-    main_mult = model_mult(main[0]["model"]) if main else DEFAULT_MULT
     for tid, chars, ts, sub in s.results:
         toks = chars // CHARS_PER_TOKEN
         if toks < BIG_RESULT_TOKENS or ts is None:
@@ -95,67 +88,68 @@ def analyze(s):
         label = f"{name} {target}".strip()
         if sub:
             f.append({
-                "kind": "Big tool result", "who": "info", "units": 0, "tool": name, "target": target, "toks": toks,
+                "kind": "Big tool result", "who": "info", "usd": None, "tokens": toks, "tool": name, "target": target, "toks": toks,
                 "detail": f"{label} returned about {toks:,} tokens inside a subagent",
-                "fix": "This stayed inside the subagent, so it didn't weigh down the main conversation.",
+                "fix": "This stayed inside the subagent, so the main conversation did not carry it.",
             })
             continue
         stop = next((t for t in compact_times if t > ts), None)
         later = sum(1 for t in main_times if t > ts and (stop is None or t < stop))
-        carried = toks * later * WEIGHTS["cache_read"] * main_mult + toks * WEIGHTS["cache_write_5m"] * main_mult
+        carried = toks * (later * main_price.cr + main_price.cw5) / 1e6 if main_price else None
         f.append({
-            "kind": "Big tool result", "who": "claude", "units": carried, "tool": name, "target": target, "toks": toks,
+            "kind": "Big tool result", "who": "claude", "usd": carried, "tokens": toks * (later + 1),
+            "tool": name, "target": target, "toks": toks,
             "detail": f"{label} returned about {toks:,} tokens, re-sent on {later} later turn{'s' if later != 1 else ''}",
-            "fix": {"Read": "Reading it by line range would have pulled in a fraction of this.",
-                    "Bash": "Piping the output through tail or grep, or using a quieter flag, keeps this small.",
-                    "PowerShell": "Piping the output through Select-Object -Last or Select-String, or a quieter flag, keeps this small."}.get(
-                name, "A narrower request, like a tighter pattern or a result limit, would bring back less."),
+            "fix": BIG_FIXES.get(name, BIG_FIX_OTHER),
         })
 
     for path, n in s.reads.most_common():
         if n < 3:
             break
         f.append({
-            "kind": "Re-read file", "who": "claude", "units": 0, "tool": "Read", "target": path, "count": n,
+            "kind": "Re-read file", "who": "claude", "usd": None, "tokens": 0, "tool": "Read", "target": path, "count": n,
             "detail": f"{path} was read in full {n} times with no edit in between",
-            "fix": "A short outline of this file in CLAUDE.md usually stops the re-reading.",
+            "fix": "Add a short outline of this file to CLAUDE.md so Claude stops re-reading it.",
         })
     if baseline >= HEAVY_BASELINE:
         f.append({
-            "kind": "Heavy start", "who": "claude", "units": 0,
+            "kind": "Heavy start", "who": "claude",
+            "usd": baseline * ((len(main) - 1) * main_price.cr + main_price.cw5) / 1e6 if main_price else None,
+            "tokens": baseline * len(main),
             "detail": f"The first message already carried {baseline:,} tokens",
-            "fix": "Trim CLAUDE.md and turn off MCP servers or plugins this project doesn't use. This load rides along on every turn.",
+            "fix": "Trim CLAUDE.md and turn off MCP servers or plugins this project does not use.",
         })
     if len(s.compactions) >= 2:
         f.append({
-            "kind": "Long session", "who": "you", "units": 0,
+            "kind": "Long session", "who": "you", "usd": None, "tokens": 0,
             "detail": f"Context was compacted {len(s.compactions)} times",
-            "fix": "Each compaction drops detail. Shorter sessions with a handoff note usually cost less.",
+            "fix": "Start a fresh session with a handoff note before the next compaction.",
         })
-    if cost and sub_cost / cost > 0.5 and len(subs) > 10:
+    if total_w and sub_w / total_w > 0.5 and len(subs) > 10:
         f.append({
-            "kind": "Subagent heavy", "who": "claude", "units": 0,
-            "detail": f"Subagents used {sub_cost / cost:.0%} of this session's usage",
-            "fix": "Each subagent starts from scratch, so they're best saved for searches across many files.",
+            "kind": "Subagent heavy", "who": "claude", "usd": None, "tokens": 0,
+            "detail": f"Subagents used {sub_w / total_w:.0%} of this session's {'cost' if by_usd else 'tokens'}",
+            "fix": "Save subagents for wide searches across many files, and do quick lookups directly.",
         })
 
-    f.sort(key=lambda x: -x["units"])
-    waste = sum(x["units"] for x in f)
+    for x in f:
+        if x["usd"] is not None:
+            x["usd"] = round(x["usd"], 6)
+    f.sort(key=lambda x: (x["usd"] is None, -(x["usd"] or 0), x["kind"]))
     dur = int((s.last_ts - s.first_ts).total_seconds() // 60) if s.first_ts and s.last_ts else 0
     return {
         "id": s.sid, "project": s.cwd or "(unknown folder)", "branch": s.branch or "",
         "title": s.summary or s.title or f"Session {s.sid[:8]}",
         "start": s.first_ts.isoformat() if s.first_ts else None,
         "end": s.last_ts.isoformat() if s.last_ts else None,
-        "minutes": dur, "cost": round(cost), "waste": round(waste), "hit": round(hit, 4),
-        "mood": mood_for(hit, waste / cost if cost else 0),
+        "minutes": dur, "usd": usd, "unpriced": unpriced, "unpricedModels": unpriced_models[:5], "hit": round(hit, 4),
         "tok": {k: int(v) for k, v in tot.items()}, "den": int(denom),
         "peak": max((ctx(c) for c in main), default=0), "baseline": baseline,
         "prompts": s.prompts, "calls": len(calls), "subCalls": len(subs),
-        "subShare": round(sub_cost / cost, 3) if cost else 0, "compactions": len(s.compactions),
-        "models": [[m.replace("claude-", ""), round(u / cost, 3) if cost else 0] for m, u in mix.most_common()],
+        "subShare": round(sub_w / total_w, 3) if total_w else 0, "compactions": len(s.compactions),
+        "models": [[m, round(w / total_w, 3) if total_w else 0] for m, w in mix.most_common()],
         "tools": s.tool_counts.most_common(6),
-        "findings": [{**x, "units": round(x["units"])} for x in f],
+        "findings": f,
     }
 
 
@@ -301,6 +295,10 @@ class HistoryIndex:
                     self.building = False
 
         threading.Thread(target=run, daemon=True).start()
+
+    def analyses(self) -> list:
+        with self.lock:
+            return [s["a"] for s in self.sessions.values()]
 
     def report(self) -> dict:
         with self.lock:
