@@ -14,6 +14,9 @@
    contract (#findings .finding, #projects .proj, #sessions .sess-row, #limitChart .pt, #limitEmpty not hidden,
    #pluginStatus[data-state], #trimsRetry not hidden).
    --reduced 1 emulates prefers-reduced-motion: reduce.
+   --frames N --interval MS skips the measuring: at the first size and theme it saves N screenshots,
+   NAME-f000.png ... one every MS milliseconds (timed from the end of each capture), and prints
+   {"frame": i, "file": "..."} per frame (tools/make_capture.py turns them into a GIF).
    MALLOW_CHECK_NO_SANDBOX=1 adds --no-sandbox to the browser (needed on the Linux CI runner; never set it otherwise). */
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -171,6 +174,21 @@ async function main() {
           return;
         }
         await sleep(500);
+      }
+      if (a.frames) {
+        const [w, h] = sizes[0];
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+        await sleep(1500);
+        const every = Number(a.interval) || 125;
+        for (let i = 0; i < Number(a.frames); i++) {
+          const t0 = Date.now();
+          const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+          const file = join(a.out, `${a.name}-f${String(i).padStart(3, '0')}.png`);
+          writeFileSync(file, Buffer.from(shot.data, 'base64'));
+          console.log(JSON.stringify({ frame: i, file }));
+          await sleep(Math.max(0, every - (Date.now() - t0)));
+        }
+        return;
       }
       for (const [w, h] of sizes) {
         await cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
