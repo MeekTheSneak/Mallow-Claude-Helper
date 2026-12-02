@@ -139,12 +139,12 @@ async function main() {
         await sleep(w === sizes[0][0] && h === sizes[0][1] ? 1500 : 300);       // the first size: let big images decode
         const settled = await waitFor(cdp, "document.documentElement.dataset.settled === '1'", 15000);
         await sleep(400);
-        const m = await cdp.evaluate(MEASURE);
         let checks = null;
         if (a.eval) {          // a script to run before the screenshot; with design-craft's checks.js it returns their result
           checks = await cdp.evaluate(`${readFileSync(a.eval, 'utf8')}\n;typeof designChecks !== 'undefined' ? JSON.stringify(designChecks.runAll()) : null`);
           await sleep(300);
         }
+        const m = await cdp.evaluate(MEASURE);        // after --eval, so a script that expands a row is measured
         const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
         const file = join(a.out, `${a.name}-${theme}-${w}x${h}.png`);
         writeFileSync(file, Buffer.from(shot.data, 'base64'));

@@ -194,10 +194,10 @@ export class Sessions {
   detailHTML(r, fur, ctx, cache, notes, subs, now) {
     const name = baseName(r.project) || 'Session';
     const meta = (r.branch ? `<span>Branch ${esc(r.branch)}</span>` : '')
-      + `<span>${r.estimated ? 'Estimated from the transcript' : 'Exact, from the plugin'}</span>`;
+      + (r.estimated ? '<span>Estimated from the transcript</span>' : '');
     const win = r.ctxKnown && r.ctxWindow ? `${kTok(r.ctxWindow)} token window` : 'Window not known yet';
     let h = `<header class="d-head">${portraitMarkup(fur, 'lg')}<div class="d-id"><h2 class="d-name" id="detailTitle" tabindex="-1">${esc(name)}</h2>`
-      + `<p class="d-title">${esc(r.title)}</p><p class="d-meta">${meta}</p></div>${stateChip(r.state)}</header>`;
+      + `<p class="d-title">${esc(r.title)}</p>${meta ? `<p class="d-meta">${meta}</p>` : ''}</div>${stateChip(r.state)}</header>`;
     h += `<p class="d-activity" data-state="${esc(r.state)}">${activityIcon(r)}<span>${esc(cap(activityText(r, now)))}</span></p>`;
     h += '<div class="d-meters">'
       + `<div class="m${ctx.hot ? ' hot' : ''}"><div class="m-l"><span>Context</span><span class="m-v">${esc(ctx.value)}</span></div>`

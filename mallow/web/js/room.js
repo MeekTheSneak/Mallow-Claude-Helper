@@ -579,6 +579,22 @@ export class Room {
       const lift = h.inWheel && h.place && h.place.slot === 1 ? 30 : 0;     // the two runners' tags, one above the other
       if (on) this.overlay(h.tag, h.actor.x, h.actor.headY() - 4 - lift, 4);
     }
+    this.separateTags();
+  }
+
+  /* Tags that would sit on each other are lifted, left to right, until they clear (keeps names readable at 6). */
+  separateTags() {
+    const placed = [];
+    const tags = [...this.hamsters.values()].map((h) => h.tag).filter((t) => !t.classList.contains('off'))
+      .sort((a, b) => parseFloat(a.style.left) - parseFloat(b.style.left));
+    for (const t of tags) {
+      const w = t.offsetWidth, h = t.offsetHeight, left = parseFloat(t.style.left);
+      let top = parseFloat(t.style.top);
+      const hit = () => placed.find((q) => Math.abs(q.left - left) < (q.w + w) / 2 + 4 && top - h < q.top + 2 && q.top - q.h < top + 2);
+      for (let i = 0; i < 4 && hit(); i++) top -= h + 3;
+      t.style.top = `${Math.max(h + 4, top)}px`;
+      placed.push({ left, top, w, h });
+    }
   }
 
   ringTick() {

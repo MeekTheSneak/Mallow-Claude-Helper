@@ -10,7 +10,7 @@ export const WHEEL_ANGLES = [22, -22];       // degrees from the bottom of the w
 export const WHEEL_SIZE = 0.7;
 export const SPOTS = {
   home: {
-    lo: 330, hi: 950, gap: 104, floor: 376, back: 352,
+    lo: 330, hi: 950, gap: 122, floor: 376, back: 352,
     run: [400, 476, 552, 628], sign: [560, 644, 476, 728, 392, 812],
     wave: [796, 712, 628, 544, 460, 376], sleep: [430, 514, 598, 682, 766, 850],
   },
@@ -78,8 +78,8 @@ export function babySpots(where, count, x, theme) {
   const S = theme === 'knight' ? SPOTS.knight : SPOTS.home;
   const out = [];
   if (where.inWheel) {
-    const start = where.slot === 0 ? 92 : 210;
-    for (let i = 0; i < n; i++) out.push({ x: start + i * 38, y: S.floor + 10 });
+    const start = where.slot === 0 ? 74 : 214;
+    for (let i = 0; i < n; i++) out.push({ x: start + i * 42, y: S.floor + 10 });
     return out;
   }
   const dir = x > (S.lo + S.hi) / 2 ? -1 : 1;
