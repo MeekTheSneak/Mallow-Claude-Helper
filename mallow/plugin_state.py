@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import math
+import sys
 import threading
 import time
+
+from . import paths
 
 STATES = ("working", "needs_ok", "your_turn", "idle", "ended")
 FRESH_SECONDS = 45
@@ -95,6 +98,8 @@ class PluginReports:
         self.clock = clock
         self.lock = threading.Lock()
         self.latest = {}
+        self._complained = []
+        self.listeners = []                       # fn(report, now), called after each accepted report
 
     def accept(self, body):
         report, err = validate(body)
@@ -112,7 +117,17 @@ class PluginReports:
             if len(self.latest) > MAX_SESSIONS:
                 oldest = min(self.latest, key=lambda k: self.latest[k]["received"])
                 del self.latest[oldest]
+        self._notify(report, now)
         return True, ""
+
+    def _notify(self, report, now) -> None:
+        for fn in list(self.listeners):
+            try:
+                fn(report, now)
+            except Exception as e:                # one listener failing must not stop the others
+                if fn not in self._complained:
+                    self._complained.append(fn)
+                    print(f"mallow: a report listener failed: {e!r}", file=sys.stderr)
 
     def fresh(self, max_age: float = FRESH_SECONDS) -> dict:
         now = self.clock()
@@ -128,3 +143,43 @@ class PluginReports:
         with self.lock:
             with_limits = [r for r in self.latest.values() if r["limits"]]
             return [dict(l) for l in max(with_limits, key=lambda r: r["received"])["limits"]] if with_limits else []
+
+
+SEEN_WRITE_GAP = 60
+
+
+class PluginSeen:
+    """When a plugin report was last accepted, kept in ~/.mallow/plugin.json so "installed" survives a restart."""
+
+    def __init__(self, path=None, clock=time.time):
+        self.path = path or paths.state_dir() / "plugin.json"
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.wrote = None                         # when this process last wrote the file
+
+    def _read(self) -> dict:
+        data = paths.read_json(self.path, {})
+        if not isinstance(data, dict) or _num(data.get("lastSeen")) is None:
+            return {}
+        return data
+
+    def touch(self, report=None, now=None) -> None:
+        now = self.clock() if now is None else now
+        with self.lock:
+            if self.wrote is not None and 0 <= now - self.wrote < SEEN_WRITE_GAP:
+                return
+            first = _num(self._read().get("firstSeen"))
+            try:
+                paths.write_json_atomic(self.path, {"firstSeen": now if first is None else first, "lastSeen": now})
+                self.wrote = now
+            except OSError:
+                pass
+
+    def last_seen(self):
+        with self.lock:
+            v = self._read().get("lastSeen")
+        return float(v) if _num(v) is not None else None
+
+    def installed(self, days=7) -> bool:
+        t = self.last_seen()
+        return t is not None and self.clock() - t <= days * 86400

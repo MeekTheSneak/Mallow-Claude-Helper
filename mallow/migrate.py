@@ -82,3 +82,24 @@ def ack(nid: str) -> None:
             paths.write_json_atomic(_file(), done)
         except OSError:
             pass
+
+
+def trims_status() -> dict:
+    """What happened to 1.0's trims hook, for Settings. Never includes the settings file's contents."""
+    rec = _record().get(TRIMS)
+    rec = rec if isinstance(rec, dict) else {}
+    status = rec.get("status") if isinstance(rec.get("status"), str) else None
+    return {"status": status, "backup": rec.get("backup"), "needsRetry": status in ("unreadable", "failed"),
+            "at": rec.get("at") if isinstance(rec.get("at"), (int, float)) else None}
+
+
+def retry_trims() -> dict:
+    """Runs the cleanup again, only when it ended unreadable or failed. Leaves a fresh notice when there is one."""
+    if trims_status()["needsRetry"]:
+        done = _record()
+        done[TRIMS] = _remove_trims()
+        try:
+            paths.write_json_atomic(_file(), done)
+        except OSError:
+            pass
+    return trims_status()

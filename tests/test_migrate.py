@@ -1,5 +1,7 @@
 import json
 import shutil
+from pathlib import Path
+from unittest import mock
 
 from helpers import Sandbox
 
@@ -92,3 +94,51 @@ class Migrate(Sandbox):
         with mock.patch("mallow.claude_settings.edit_settings", return_value=(False, "x", None)):
             migrate.run()
         self.assertIn("couldn't save", migrate.notices()[0]["text"])
+
+
+class Retry(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.settings = self.home / ".claude" / "settings.json"
+        self.state = self.home / ".mallow"
+        self.state.mkdir()
+
+    def good(self):
+        self.settings.write_text(json.dumps({"model": "opus", "hooks": {"PreToolUse": [HOOK]}}), encoding="utf-8")
+
+    def test_unreadable_settings_need_retry(self):
+        self.settings.write_text("{bad", encoding="utf-8")
+        migrate.run()
+        st = migrate.trims_status()
+        self.assertTrue(st["needsRetry"])
+        self.assertEqual(st["status"], "unreadable")
+        self.assertNotIn("{bad", json.dumps(st))
+
+    def test_retry_after_fixing_the_file(self):
+        self.settings.write_text("{bad", encoding="utf-8")
+        migrate.run()
+        migrate.ack(migrate.notices()[0]["id"])
+        self.assertEqual(migrate.notices(), [])
+        self.good()
+        st = migrate.retry_trims()
+        self.assertEqual(st["status"], "removed")
+        self.assertFalse(st["needsRetry"])
+        self.assertEqual(len(migrate.notices()), 1)
+        self.assertTrue(Path(st["backup"]).exists())
+
+    def test_retry_does_nothing_when_not_needed(self):
+        self.good()
+        migrate.run()
+        before = self.settings.stat().st_mtime_ns
+        st = migrate.retry_trims()
+        self.assertEqual(st["status"], "removed")
+        self.assertEqual(self.settings.stat().st_mtime_ns, before)
+
+    def test_failed_status_also_retries(self):
+        with mock.patch("mallow.claude_settings.remove_trims_hook", return_value=("failed", None)):
+            migrate.run()
+        self.assertTrue(migrate.trims_status()["needsRetry"])
+        with mock.patch("mallow.claude_settings.remove_trims_hook", return_value=("absent", None)):
+            st = migrate.retry_trims()
+        self.assertEqual(st["status"], "absent")
+        self.assertFalse(st["needsRetry"])

@@ -1,6 +1,9 @@
+import contextlib
+import io
 import json
 import unittest
 
+from helpers import Sandbox
 from mallow import plugin_state as P
 
 
@@ -148,3 +151,50 @@ class Store(unittest.TestCase):
         self.assertEqual(self.store.fresh()["s1"]["state"], "your_turn")
         self.store.accept(body(state="needs_ok", sent=9_000))
         self.assertEqual(self.store.fresh()["s1"]["state"], "needs_ok")
+
+
+class Listeners(unittest.TestCase):
+    def test_listeners_see_accepted_reports_only(self):
+        reports = P.PluginReports(clock=lambda: 1000.0)
+        seen, later = [], []
+
+        def boom(rep, now):
+            raise RuntimeError("bad listener")
+        reports.listeners += [boom, lambda rep, now: seen.append((rep["session"], now)),
+                              lambda rep, now: later.append(rep["state"])]
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertTrue(reports.accept(body(sent=1000000))[0])
+            self.assertFalse(reports.accept({"v": 1})[0])
+            self.assertTrue(reports.accept(body(sent=999000))[0])        # late arrival: the kept report stays, no call
+        self.assertEqual(seen, [("s1", 1000.0)])
+        self.assertEqual(later, ["working"])
+
+
+class Seen(Sandbox):
+    def test_plugin_seen_throttles_and_persists(self):
+        t = [1_000_000.0]
+        seen = P.PluginSeen(clock=lambda: t[0])
+        f = self.home / ".mallow" / "plugin.json"
+        seen.touch()
+        self.assertEqual(json.loads(f.read_text()), {"firstSeen": 1_000_000.0, "lastSeen": 1_000_000.0})
+        t[0] += 30
+        seen.touch()
+        self.assertEqual(json.loads(f.read_text())["lastSeen"], 1_000_000.0)
+        t[0] += 31
+        seen.touch()
+        self.assertEqual(json.loads(f.read_text()), {"firstSeen": 1_000_000.0, "lastSeen": 1_000_061.0})
+        self.assertEqual(P.PluginSeen(clock=lambda: t[0]).last_seen(), 1_000_061.0)
+
+    def test_installed_window(self):
+        t = [1_000_000.0]
+        seen = P.PluginSeen(clock=lambda: t[0])
+        self.assertFalse(seen.installed())
+        seen.touch()
+        t[0] += 6 * 86400
+        self.assertTrue(seen.installed(7))
+        t[0] += 2 * 86400
+        self.assertFalse(seen.installed(7))
+        (self.home / ".mallow" / "plugin.json").write_text("{damaged", encoding="utf-8")
+        t[0] = 1_000_000.0
+        self.assertIsNone(seen.last_seen())
+        self.assertFalse(seen.installed())
