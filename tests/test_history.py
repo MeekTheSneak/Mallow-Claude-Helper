@@ -1,4 +1,6 @@
+import json
 import time
+from unittest import mock
 
 from helpers import Sandbox, Transcript
 
@@ -229,13 +231,136 @@ class Index(Sandbox):
         ix = self.idx()
         ix.refresh_async(0)
         for _ in range(200):
-            if not ix.report()["building"]:
+            if not ix.status()["building"]:
                 break
             time.sleep(0.05)
-        r = ix.report()
-        self.assertFalse(r["building"])
-        self.assertEqual(len(r["sessions"]), 1)
-        self.assertEqual(r["progress"], {"done": 1, "total": 1})
+        st = ix.status()
+        self.assertFalse(st["building"])
+        self.assertEqual(len(ix.analyses()), 1)
+        self.assertEqual(st["progress"], {"done": 1, "total": 1})
+
+
+class IndexV2(Sandbox):
+    def idx(self):
+        return history.HistoryIndex(self.projects, self.home / ".mallow" / "index.json")
+
+    def test_progress_counts_sibling_reparses(self):
+        p = five_turns().write(self.projects / "-p" / "s1.jsonl")
+        sub = Transcript("s1")
+        sub.prompt("look")
+        sub.reply("found")
+        sub.write(self.projects / "-p" / "s1" / "subagents" / "agent-1.jsonl")
+        ix = self.idx()
+        ix.refresh()
+        self.assertEqual(ix.status()["progress"], {"done": 2, "total": 2})
+        more = Transcript("s1")
+        more.prompt("again")
+        more.reply("ok")
+        more.write(p)
+        ix.refresh()
+        self.assertEqual(ix.status()["progress"], {"done": 2, "total": 2})     # 1 changed + 1 sibling
+
+    def test_building_is_true_during_a_direct_refresh(self):
+        five_turns().write(self.projects / "-p" / "s1.jsonl")
+        ix = self.idx()
+        seen = []
+        real = history.parse_file
+
+        def spy(path):
+            seen.append(ix.status()["building"])
+            return real(path)
+        with mock.patch.object(history, "parse_file", spy):
+            ix.refresh()
+        self.assertTrue(seen)
+        self.assertTrue(all(seen))
+        self.assertFalse(ix.status()["building"])
+
+    def forty(self):
+        for i in range(40):
+            sid = f"s{i:02d}"
+            five_turns(sid, f"/p{i}").write(self.projects / f"-p{i:02d}" / f"{sid}.jsonl")
+            for k in range(2):
+                sub = Transcript(sid)
+                sub.prompt("look")
+                sub.reply("found")
+                sub.write(self.projects / f"-p{i:02d}" / sid / "subagents" / f"agent-{k}.jsonl")
+
+    def test_cold_build_holds_one_unit_at_a_time(self):
+        self.forty()
+        ix = self.idx()
+        ix.refresh()
+        self.assertLessEqual(ix.peak_held, 6)
+        self.assertGreater(ix.peak_held, 0)
+        self.assertEqual(len(ix.analyses()), 40)
+        self.assertTrue(all(a["subCalls"] == 2 for a in ix.analyses()))
+
+    def test_partial_index_is_saved_and_resumes(self):
+        self.forty()
+
+        class Stop(BaseException):
+            pass
+        real = history.parse_file
+
+        def dies(path):
+            if path.parts[-3 if "subagents" not in path.parts else -4] == "-p09":   # the 10th unit
+                raise Stop()
+            return real(path)
+        ix = self.idx()
+        with mock.patch.object(history, "SAVE_EVERY_SECONDS", 0), mock.patch.object(history, "parse_file", dies):
+            with self.assertRaises(Stop):
+                ix.refresh()
+        saved = json.loads((self.home / ".mallow" / "index.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(saved["sessions"]), 9)
+        self.assertEqual(len(saved["files"]), 27)
+        calls = []
+
+        def count(path):
+            calls.append(path)
+            return real(path)
+        ix2 = self.idx()
+        with mock.patch.object(history, "parse_file", count):
+            self.assertTrue(ix2.refresh())
+        self.assertEqual(len(calls), 31 * 3)
+        self.assertEqual(len(ix2.analyses()), 40)
+
+    def test_resumed_copy_in_two_units_is_one_session(self):
+        p = five_turns().write(self.projects / "-p" / "s1.jsonl")
+        copy = self.projects / "-p" / "s9.jsonl"
+        copy.write_text(p.read_text(encoding="utf-8"), encoding="utf-8")
+        more = Transcript("s1", start=history_t0_plus())
+        more.prompt("later")
+        more.reply("ok")
+        more.write(copy)
+        ix = self.idx()
+        ix.refresh()
+        full = history.analyze(transcripts.load_sessions(self.projects)["s1"])
+        got = ix.analyses()
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["calls"], full["calls"])
+        self.assertEqual(got[0]["calls"], 6)
+        self.assertAlmostEqual(got[0]["usd"], full["usd"], 9)
+
+    def test_version_1_index_is_ignored(self):
+        five_turns().write(self.projects / "-p" / "s1.jsonl")
+        path = self.home / ".mallow" / "index.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"version": 1, "root": str(self.projects), "generated": "x", "files": {}, "sessions": {}}),
+                        encoding="utf-8")
+        ix = self.idx()
+        self.assertTrue(ix.refresh())
+        self.assertEqual(len(ix.analyses()), 1)
+        self.assertEqual(ix.status()["sessions"], 1)
+
+    def test_status_shape(self):
+        st = self.idx().status()
+        self.assertEqual(set(st), {"building", "progress", "generated", "root", "sessions"})
+        self.assertEqual(st["root"], str(self.projects))
+        self.assertFalse(hasattr(history.HistoryIndex, "report"))
+
+
+def history_t0_plus():
+    from datetime import timedelta
+    return Transcript().t + timedelta(hours=1)
 
 
 class Speed(Sandbox):

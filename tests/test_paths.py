@@ -26,6 +26,15 @@ class Paths(Sandbox):
         self.assertEqual(paths.read_json(p, {"d": 1}), {"d": 1})
         self.assertEqual(paths.read_json(paths.state_dir() / "missing.json", []), [])
 
+    def test_index_file_is_keyed_by_root(self):
+        self.assertEqual(paths.index_path(paths.projects_root()), self.home / ".mallow" / "index.json")
+        a, b = self.home / "one", self.home / "two"
+        pa = paths.index_path(a)
+        self.assertRegex(pa.name, r"^index-[0-9a-f]{10}\.json$")
+        self.assertEqual(pa.parent, self.home / ".mallow")
+        self.assertEqual(pa, paths.index_path(a))
+        self.assertNotEqual(pa, paths.index_path(b))
+
     def test_versions(self):
         self.assertEqual(APP_VERSION, 6)
         self.assertEqual(__version__, "2.0.0")

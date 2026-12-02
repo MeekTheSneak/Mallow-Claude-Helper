@@ -139,7 +139,8 @@ def make_handler(app):
                 return self._send(200, snap)
             if path == "/api/report":
                 app.history.refresh_async()
-                return self._send(200, app.history.report())
+                # stopgap until phase 4's slice endpoints replace it
+                return self._send(200, {**app.history.status(), "sessions": app.history.analyses()})
             if path == "/api/settings":
                 return self._send(200, settings_state(app))
             return self._static(unquote(path))

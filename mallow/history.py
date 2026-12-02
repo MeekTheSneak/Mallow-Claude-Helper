@@ -14,7 +14,8 @@ from .transcripts import BIG_RESULT_TOKENS, CHARS_PER_TOKEN, merge_pieces, parse
 
 COLD_WRITE_MIN = 20_000
 HEAVY_BASELINE = 30_000
-INDEX_VERSION = 1
+INDEX_VERSION = 2
+SAVE_EVERY_SECONDS = 20.0
 FRESH_SECONDS = 60
 
 BIG_FIXES = {
@@ -154,25 +155,28 @@ def analyze(s):
 
 
 class HistoryIndex:
-    """The history report, saved in ~/.mallow/index.json.
+    """The history, saved in ~/.mallow/index.json (index-<hash>.json for a custom --root).
 
     files:    path -> {"size", "mtime", "sids"}   what each transcript file held when it was last read
     sessions: sid  -> {"files": [...], "a": analysis}
-    A start with nothing changed only stats the files. A changed file is parsed again together with the other
-    files of the sessions it holds, since a session's analysis needs all of its pieces."""
+    A start with nothing changed only stats the files. Changed files are read one session unit at a time (a
+    session's main file and its subagent files), analysed, and freed, so a cold build never holds more than
+    one session in memory; the index is saved every SAVE_EVERY_SECONDS so an interrupted build resumes."""
 
-    def __init__(self, root, index_path=None):
+    def __init__(self, root, index_path=None, clock=time.monotonic):
         self.root = Path(root)
-        self.index_path = Path(index_path) if index_path else paths.state_dir() / "index.json"
+        self.index_path = Path(index_path) if index_path else paths.index_path(self.root)
+        self.clock = clock
         self.lock = threading.Lock()          # guards the fields below
         self.refresh_lock = threading.Lock()  # one refresh at a time
         self.files = {}
         self.sessions = {}
         self.generated = None
         self.progress = {"done": 0, "total": 0}
-        self.building = False
+        self.peak_held = 0
+        self._running = False
+        self._scheduled = False
         self.last_refresh = 0.0
-        self._report = None
         self._load()
 
     def _load(self):
@@ -188,12 +192,13 @@ class HistoryIndex:
 
     def _save(self):
         with self.lock:
+            self.generated = datetime.now(timezone.utc).isoformat()
             data = {"version": INDEX_VERSION, "root": str(self.root), "generated": self.generated,
-                    "files": self.files, "sessions": self.sessions}
-            try:
-                paths.write_json_atomic(self.index_path, data)
-            except OSError:
-                pass
+                    "files": dict(self.files), "sessions": dict(self.sessions)}
+        try:
+            paths.write_json_atomic(self.index_path, data)
+        except OSError:
+            pass
 
     @staticmethod
     def _parse(path):
@@ -219,70 +224,119 @@ class HistoryIndex:
                     found[p] = (st.st_size, st.st_mtime)
         return found
 
+    def _unit_key(self, path):
+        """(project folder, session stem): a session's main file and its subagent files share one unit."""
+        try:
+            parts = Path(path).relative_to(self.root).parts
+        except ValueError:
+            parts = Path(path).parts[-2:]
+        if len(parts) == 1:
+            return ("", parts[0][:-6] if parts[0].endswith(".jsonl") else parts[0])
+        stem = parts[1][:-6] if len(parts) == 2 and parts[1].endswith(".jsonl") else parts[1]
+        return (parts[0], stem)
+
+    def _tick(self):
+        with self.lock:
+            done = self.progress["done"] + 1
+            self.progress = {"done": done, "total": max(self.progress["total"], done)}
+
+    def _analyse(self, sid, holders, cache):
+        """One session from every file that holds it. cache: path -> parsed pieces, shared across the unit."""
+        pieces = []
+        for p in holders:
+            if p not in cache:
+                cache[p] = self._parse(p)
+                self._tick()
+            if sid in cache[p]:
+                pieces.append(cache[p][sid])
+        try:
+            merged = merge_pieces(sid, pieces) if pieces else None
+            a = analyze(merged) if merged and merged.calls else None
+        except Exception as e:                    # one bad session is left out, the rest still save
+            print(f"History: skipped session {sid}: {e!r}")
+            a = None
+        return a
+
+    def _store(self, sid, holders, a):
+        with self.lock:
+            if a and a["end"]:
+                self.sessions[sid] = {"files": sorted(holders), "a": a}
+            else:
+                self.sessions.pop(sid, None)
+
+    def _holders(self, sid, skip=()):
+        with self.lock:
+            return [p for p, m in self.files.items() if sid in m["sids"] and p not in skip]
+
     def refresh(self) -> bool:
         """Bring the index up to date. True when anything changed."""
         with self.refresh_lock:
-            found = self._scan()
             with self.lock:
-                changed = [p for p, (size, mtime) in found.items()
-                           if (self.files.get(p) or {}).get("size") != size or (self.files.get(p) or {}).get("mtime") != mtime]
-                gone = [p for p in self.files if p not in found]
-                if not changed and not gone:
-                    return False
-                affected = set()
-                for p in changed + gone:
-                    affected.update((self.files.get(p) or {}).get("sids", []))
-                self.progress = {"done": 0, "total": len(changed)}
-            parsed = {}
-            for i, p in enumerate(changed):            # outside the lock: the page keeps the last good report
-                parsed[p] = self._parse(p)
-                affected.update(parsed[p])
+                self._running = True
+            try:
+                return self._refresh()
+            finally:
                 with self.lock:
-                    self.progress = {"done": i + 1, "total": len(changed)}
+                    self._running = False
+
+    def _refresh(self) -> bool:
+        found = self._scan()
+        with self.lock:
+            changed = sorted(p for p, (size, mtime) in found.items()
+                             if (self.files.get(p) or {}).get("size") != size or (self.files.get(p) or {}).get("mtime") != mtime)
+            gone = [p for p in self.files if p not in found]
+            if not changed and not gone:
+                return False
+            prev = {p: set((self.files.get(p) or {}).get("sids", [])) for p in changed}
+            stale = set().union(*prev.values(), *[set(self.files[p]["sids"]) for p in gone])
+            for p in gone:
+                self.files.pop(p, None)
+            changed_set = set(changed)
+            siblings = [p for p, m in self.files.items() if p not in changed_set and stale.intersection(m["sids"])]
+            self.progress = {"done": 0, "total": len(changed) + len(siblings)}
+        self.peak_held = 0
+        last_save = self.clock()
+        units = defaultdict(list)
+        for p in changed:
+            units[self._unit_key(p)].append(p)
+        touched_all = set()
+        for key in sorted(units):
+            unit = units[key]
+            cache = {}
+            for p in unit:
+                cache[p] = self._parse(p)
+                self._tick()
+            touched = set()
+            for p in unit:
+                touched.update(cache[p])
+                touched.update(prev[p])
+            for sid in sorted(touched):
+                holders = sorted(set(self._holders(sid, skip=unit)) | {p for p in unit if sid in cache[p]})
+                self._store(sid, holders, self._analyse(sid, holders, cache))
+                self.peak_held = max(self.peak_held, sum(len(v) for v in cache.values()))
             with self.lock:
-                for p in gone:
-                    self.files.pop(p, None)
-                for p in changed:
+                for p in unit:
                     size, mtime = found[p]
-                    self.files[p] = {"size": size, "mtime": mtime, "sids": sorted(parsed[p])}
-                holders = defaultdict(list)
-                for p, meta in self.files.items():
-                    for sid in meta["sids"]:
-                        if sid in affected:
-                            holders[sid].append(p)
-            cache = dict(parsed)
-            results = {}
-            for sid in affected:
-                pieces = []
-                for p in sorted(holders.get(sid, [])):
-                    if p not in cache:
-                        cache[p] = self._parse(p)
-                    if sid in cache[p]:
-                        pieces.append(cache[p][sid])
-                try:
-                    merged = merge_pieces(sid, pieces) if pieces else None
-                    a = analyze(merged) if merged and merged.calls else None
-                except Exception as e:                # one bad session is left out, the rest still save
-                    print(f"History: skipped session {sid}: {e!r}")
-                    a = None
-                results[sid] = (sorted(holders.get(sid, [])), a)
-            with self.lock:
-                for sid, (files, a) in results.items():
-                    if a and a["end"]:
-                        self.sessions[sid] = {"files": files, "a": a}
-                    else:
-                        self.sessions.pop(sid, None)
-                self.generated = datetime.now(timezone.utc).isoformat()
-                self._report = None
-            self._save()
-            return True
+                    self.files[p] = {"size": size, "mtime": mtime, "sids": sorted(cache[p])}
+            touched_all |= touched
+            del cache
+            if self.clock() - last_save >= SAVE_EVERY_SECONDS:
+                self._save()
+                last_save = self.clock()
+        for sid in sorted(stale - touched_all):       # held only by files that are gone
+            holders = sorted(self._holders(sid))
+            self._store(sid, holders, self._analyse(sid, holders, {}) if holders else None)
+        with self.lock:
+            self.progress = {"done": self.progress["done"], "total": self.progress["done"]}
+        self._save()
+        return True
 
     def refresh_async(self, min_interval: float = FRESH_SECONDS) -> None:
         """Start a refresh in the background unless one is running or the last one was recent."""
         with self.lock:
-            if self.building or time.time() - self.last_refresh < min_interval:
+            if self._running or self._scheduled or time.time() - self.last_refresh < min_interval:
                 return
-            self.building = True
+            self._scheduled = True
             self.last_refresh = time.time()
 
         def run():
@@ -292,7 +346,7 @@ class HistoryIndex:
                 print(f"History refresh failed: {e!r}")
             finally:
                 with self.lock:
-                    self.building = False
+                    self._scheduled = False
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -300,9 +354,7 @@ class HistoryIndex:
         with self.lock:
             return [s["a"] for s in self.sessions.values()]
 
-    def report(self) -> dict:
+    def status(self) -> dict:
         with self.lock:
-            if self._report is None:
-                self._report = [s["a"] for s in self.sessions.values()]
-            return {"generated": self.generated or datetime.now(timezone.utc).isoformat(), "root": str(self.root),
-                    "sessions": self._report, "building": self.building, "progress": dict(self.progress)}
+            return {"building": self._running or self._scheduled, "progress": dict(self.progress),
+                    "generated": self.generated, "root": str(self.root), "sessions": len(self.sessions)}

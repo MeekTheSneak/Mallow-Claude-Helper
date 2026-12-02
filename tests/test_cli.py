@@ -52,6 +52,12 @@ class Wiring(Sandbox):
         self.assertIs(app.watcher.reports, app.reports)
 
 
+    def test_cli_uses_the_keyed_index_path(self):
+        app = cli.build_app(self.home / "other-root", 0)
+        self.assertTrue(app.history.index_path.name.startswith("index-"))
+        self.assertEqual(cli.build_app(self.projects, 0).history.index_path.name, "index.json")
+
+
 class EndToEnd(Sandbox):
     def test_starts_serves_cleans_up_and_quits(self):
         port = free_tcp_port()
