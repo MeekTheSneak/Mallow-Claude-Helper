@@ -135,9 +135,11 @@ class Server(Sandbox):
         def boom(body):
             raise RuntimeError("x")
         self.app.reports.accept = boom
-        with contextlib.redirect_stderr(io.StringIO()):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
             code, js, _ = self.req("POST", "/api/plugin/state", {"v": 1})
         self.assertEqual((code, js), (500, {"ok": False, "error": "internal error"}))
+        self.assertIn("mallow: request failed", err.getvalue())
 
     def test_string_false_does_not_turn_a_switch_on(self):
         self.req("POST", "/api/settings", {"action": "switch", "id": "suggestions", "enabled": "false"})

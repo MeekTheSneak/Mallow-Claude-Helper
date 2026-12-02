@@ -4,7 +4,9 @@ All three switches were checked against Claude Code 2.1.322 on 2026-12-01 (the s
 from __future__ import annotations
 
 import json
+import os
 import re
+import shlex
 import shutil
 import threading
 from datetime import datetime
@@ -25,6 +27,13 @@ SWITCHES = [
      "title": "Hold messages from other sessions",
      "desc": "Only matters if your sessions message each other. An idle session shows a notice instead of starting a turn. Leave this off if your sessions coordinate on their own."},
 ]
+
+
+def _chmod(path, mode):
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
 
 
 def _real_path() -> Path:
@@ -83,9 +92,18 @@ def edit_settings(change):
         if text:
             backup = paths.backups_dir() / f"settings-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}.json"
             backup.parent.mkdir(parents=True, exist_ok=True)
+            _chmod(backup.parent, 0o700)
             shutil.copy2(real, backup)               # byte-exact, keeps any byte-order mark and line endings
+            _chmod(backup, 0o600)                    # the file can hold tokens in "env"
         real.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        if text:
+            try:
+                shutil.copymode(real, tmp)           # same permissions as the file it replaces
+            except OSError:
+                pass
         tmp.replace(real)
     except (OSError, TypeError, ValueError) as e:
         try:
@@ -155,8 +173,14 @@ def is_trims_hook(h) -> bool:
     """1.0's trims hook: a command that runs harness.py from a Mallow folder (string or exec form)."""
     if not isinstance(h, dict):
         return False
-    s = str(h.get("command", "")) + " " + " ".join(map(str, h.get("args") or []))
-    for tok in re.split(r"[\s\"']+", s.replace("\\", "/")):
+    args = h.get("args")
+    cmd = str(h.get("command", "")).replace("\\", "/")
+    try:
+        toks = shlex.split(cmd)                      # a quoted path with spaces stays one token
+    except ValueError:
+        toks = re.split(r"[\s\"']+", cmd)
+    toks += [str(a).replace("\\", "/") for a in args] if isinstance(args, list) else []   # each arg is one token
+    for tok in toks:
         parts = tok.split("/")
         if len(parts) >= 2 and parts[-1] == "harness.py" and parts[-2].lower().startswith("mallow"):
             return True

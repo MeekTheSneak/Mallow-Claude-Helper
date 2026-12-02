@@ -209,8 +209,10 @@ class Malformed(Sandbox):
             if f.sid == "c0":
                 raise RuntimeError("boom")
             return real(f, n)
-        with mock.patch.object(w, "_from_transcript", flaky), contextlib.redirect_stderr(io.StringIO()):
+        err = io.StringIO()
+        with mock.patch.object(w, "_from_transcript", flaky), contextlib.redirect_stderr(err):
             ids = {r["id"] for r in w.records(now)}
+        self.assertIn("c0", err.getvalue())
         self.assertIn("good", ids)
         self.assertNotIn("c0", ids)
 
