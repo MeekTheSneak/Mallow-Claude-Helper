@@ -29,7 +29,7 @@ reading its section here.
 
 ## Phase 5 (packaging and presentation)
 - Done (42d34f2): `claude_settings.py`: carry POSIX permissions to the temp file and backup (`shutil.copymode`); settings `env` can hold secrets.
-- README still says a cold cache makes Mallow hold up a sign.
+- Done (3d180d6): README no longer says a cold cache makes Mallow hold up a sign; the rewrite drops that text.
 
 ## Polish, any time
 - Done (42d34f2): Tests that print expected log lines (`test_malformed.py`, the server 500 test): capture stderr in those tests.

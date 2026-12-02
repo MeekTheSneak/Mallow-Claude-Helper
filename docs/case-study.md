@@ -1,6 +1,6 @@
 # Mallow 2.0: a measured rebuild, built with AI agents
 
-I build Mallow, a small desktop app for people who run Claude Code. The code in this repository was written by AI agents working under my direction. I was the product owner, the architect and the reviewer. This document covers what I changed, how I ran the build, and what the numbers say.
+I build Mallow, a small desktop app for people who run Claude Code. The code in this repository was written by AI agents working under my direction. I was the product owner, the architect and the reviewer.
 
 ## What Mallow is
 
@@ -10,11 +10,11 @@ Mallow is mission control for Claude Code: one small window that shows every run
 
 Under the room, each session has rows for context used, the prompt-cache timer and the 5-hour and weekly plan limits. There are History and Settings tabs. Mallow is local only: it reads the transcript files Claude Code already writes, receives reports from a small plugin, never calls a model and never sends data anywhere. See the [README](../README.md) for install steps and the [repository](https://github.com/MeekTheSneak/Mallow-Claude-Helper) for the code.
 
-Version 1.0 started in October 2026 as a hamster companion. Version 2.0 is a rebuild that began with a measurement.
+Version 1.0 started in October 2026 as a hamster companion. Version 2.0 is a rebuild that began with a measurement, not a feature list.
 
 ## The problem, measured
 
-I audited my own tool before writing a feature list. On 2026-12-01, on my machine (1,420 transcript files, 13 GB), I measured this:
+I audited my own tool first. On 2026-12-01, on my machine (1,420 transcript files, 13 GB), I measured this:
 
 | Problem | Measurement |
 | --- | --- |
@@ -32,9 +32,9 @@ I audited my own tool before writing a feature list. On 2026-12-01, on my machin
 | Duplicated logic | The same alert rules were written in Python and TypeScript, and had already drifted apart |
 | Repo | 26 MB of Windows Python committed; `mallow.py` at 1,840 lines and `web/app.js` at 1,270 lines; no CI; no screenshots |
 
-Some things were worth keeping: the artwork, live session detection from transcripts, the transcript parser, the local-only privacy model and both test suites (10 Python, 6 plugin, all passing).
+What I kept: the artwork, live session detection from transcripts, the transcript parser, the local-only privacy model and both test suites (10 Python, 6 plugin, all passing).
 
-Why it mattered: a monitor that burns CPU and shows 50 stacked alerts works against the person it is watching.
+A monitor that burns CPU and shows 50 stacked alerts works against the person it watches.
 
 ## How 2.0 works
 
@@ -113,7 +113,7 @@ Claude Code was the engineering team. These are the habits I changed:
 | Unlimited model spend | Measured about 44 million tokens for phases 1 and 2, then a leaner setup |
 | Merge whatever the AI produces | Stacked branches, one pull request per phase; agents never merge; I review and merge in order |
 
-The pull requests are [#1](https://github.com/MeekTheSneak/Mallow-Claude-Helper/pull/1), [#2](https://github.com/MeekTheSneak/Mallow-Claude-Helper/pull/2), [#3](https://github.com/MeekTheSneak/Mallow-Claude-Helper/pull/3) and [#4](https://github.com/MeekTheSneak/Mallow-Claude-Helper/pull/4), with phase 5 as [#5](https://github.com/MeekTheSneak/Mallow-Claude-Helper/pull/5). I also set a design direction with a WCAG 2.2 AA bar, and ran writing passes over the README and this document to remove AI patterns.
+The pull requests are [#1](https://github.com/MeekTheSneak/Mallow-Claude-Helper/pull/1), [#2](https://github.com/MeekTheSneak/Mallow-Claude-Helper/pull/2), [#3](https://github.com/MeekTheSneak/Mallow-Claude-Helper/pull/3) and [#4](https://github.com/MeekTheSneak/Mallow-Claude-Helper/pull/4), with phase 5 as [#5](https://github.com/MeekTheSneak/Mallow-Claude-Helper/pull/5). I also set a design direction with a WCAG 2.2 AA bar, and ran writing passes over the README and this document to strip out AI patterns.
 
 The cost changed the setup:
 

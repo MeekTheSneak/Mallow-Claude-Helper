@@ -20,7 +20,7 @@ The images come from the demo scenarios (`python tools/make_capture.py`), so the
 
 ## Install
 
-**Windows zip.** Download `Mallow-<version>-windows.zip` from the [Releases page](https://github.com/MeekTheSneak/Mallow-Claude-Helper/releases), extract it somewhere you will keep it, and double-click **Open Mallow (Windows).bat**. Python is inside, so there is nothing else to install. Windows asks "Do you want to run this file?" once, because the file came from the internet; click Run. If you want a desktop icon, run **Add Mallow to Desktop (Windows).bat** once.
+**Windows zip.** Download `Mallow-<version>-windows.zip` from the [Releases page](https://github.com/MeekTheSneak/Mallow-Claude-Helper/releases), extract it somewhere you will keep it, and double-click **Open Mallow (Windows).bat**. Python is inside, so there's nothing else to install. Windows asks "Do you want to run this file?" once, because the file came from the internet; click Run. If you want a desktop icon, run **Add Mallow to Desktop (Windows).bat** once.
 
 **pipx, any OS, Python 3.9 or newer.**
 
@@ -33,7 +33,7 @@ On Windows, add the native window with `pipx install "mallow-claude-helper[windo
 
 **From a checkout.** Run `python -m mallow` in this folder, or double-click **Open Mallow (Mac).command** (on a Mac, right-click it and choose Open the first time). It needs Python 3.9 or newer and no packages.
 
-If the Windows launcher cannot find Python, it says so and points you to python.org (tick "Add python.exe to PATH") or to the zip. Mallow quits by itself a few minutes after you close its window.
+If the Windows launcher can't find Python, it says so and points you to python.org (tick "Add python.exe to PATH") or to the zip. Mallow quits by itself a few minutes after you close its window.
 
 ## Claude Code plugin
 
@@ -43,14 +43,14 @@ The plugin adds a quiet status line under the prompt and a pane beside your sess
 /plugin install mallow --marketplace MeekTheSneak/Mallow-Claude-Helper
 ```
 
-Answer `y` to add the marketplace, then pick the user scope so it shows up in every session. From a shell, use `claude plugin install mallow --marketplace MeekTheSneak/Mallow-Claude-Helper`. In the desktop app, where `/plugin` does not run, click **+** next to the prompt box, then **Plugins**, then **Add marketplace** with `MeekTheSneak/Mallow-Claude-Helper`, then **Add plugin**.
+Answer `y` to add the marketplace, then pick the user scope so it shows up in every session. From a shell, use `claude plugin install mallow --marketplace MeekTheSneak/Mallow-Claude-Helper`. In the desktop app, where `/plugin` doesn't run, click **+** next to the prompt box, then **Plugins**, then **Add marketplace** with `MeekTheSneak/Mallow-Claude-Helper`, then **Add plugin**.
 
 - **Status line:** `Mallow: working · ctx 34% · cache 52m · 5h 23%`, `Mallow: needs your OK`, or `Mallow: your turn · cache 4m left`.
 - **`/mallow`** opens the pane: a pixel-art Mallow in the terminal (the room in the desktop app and VS Code), what the session is doing, and its meters. It never opens by itself. `/mallow meter` prints the meters, `/mallow theme knight` and `/mallow outfit crown` change the look, `/mallow app` opens the desktop app when it is running.
 - **One heads-up:** a toast when a plan limit passes 90%, once per limit window. No sounds.
 - **Exact state for the app.** Each session tells the Mallow app what it is doing, so the room is exact instead of estimated.
 
-The plugin only watches. Every tool call, prompt and turn passes through unchanged, and it adds nothing to what Claude reads. It talks only to the Mallow app on 127.0.0.1, and skips that quietly when the app is not running.
+The plugin only watches. Every tool call, prompt and turn passes through unchanged, and it adds nothing to what Claude reads. It talks only to the Mallow app on 127.0.0.1, and skips that quietly when the app isn't running.
 
 ## The room
 
@@ -60,18 +60,18 @@ Every open session is a hamster with its project name on a tag.
 | --- | --- |
 | A hamster on the wheel | The session is working. The wheel holds two; more run on the floor beside it |
 | A hamster holding a sign | The session needs your OK |
-| A hamster waving by the door | Claude finished; it is your turn |
+| A hamster waving by the door | Claude finished; it's your turn |
 | A hamster asleep | The session is idle |
 | A hamster walking out of the door | The session ended |
 | Baby hamsters next to a hamster | Its subagents (up to 3 drawn; the row counts them all) |
 
 The oldest session gets golden fur and the outfit; the next ones get sky, rose, mint, lavender and cocoa, and each keeps its colour while it is in the room. The room fits 6 hamsters; when more sessions are open, the ones that need you get the places. Under the room, a row per session shows its state, what it is doing, its context, notes, and a cache timer on your turn when the cache is about to cool. Click a row or a hamster for that session's meters and subagents.
 
-Themes are **Day**, **Night**, **Knight** and **Auto**, which follows your clock. Theme, outfit, sound and notifications live on the Settings tab. Click the floor to drop a seed for a hamster that is not busy.
+Themes are **Day**, **Night**, **Knight** and **Auto**, which follows your clock. Theme, outfit, sound and notifications live on the Settings tab. Click the floor to drop a seed for a hamster that isn't busy.
 
 ## History and settings
 
-The **History** tab reads every transcript once, saves an index in `~/.mallow`, and after that only reads what changed. It shows sessions, API-equivalent cost, cache hits, plan-limit peaks by day and where usage went, and an **Export for Claude** button that copies a short list of fixes you can paste into a project. API-equivalent cost is what the tokens would cost at Anthropic's standard API prices (the page shows the date the table was checked). It is not your bill, and a model without a known price shows no dollar figure.
+The **History** tab reads every transcript once, saves an index in `~/.mallow`, and after that only reads what changed. It shows sessions, API-equivalent cost, cache hits, plan-limit peaks by day and where usage went, and an **Export for Claude** button that copies a short list of fixes you can paste into a project. API-equivalent cost is what the tokens would cost at Anthropic's standard API prices (the page shows the date the table was checked). It isn't your bill, and a model without a known price shows no dollar figure.
 
 The **Settings** tab has three switches for background requests Claude Code makes. Each edits `~/.claude/settings.json` after saving a backup to `~/.mallow/backups`, and puts the old value back when you switch it off.
 
@@ -123,7 +123,7 @@ Claude Code writes each session to a transcript file, and Mallow reads those. Th
 
 ## Privacy
 
-- Mallow listens on `127.0.0.1` only, so other computers cannot reach it.
+- Mallow listens on `127.0.0.1` only, so other computers can't reach it.
 - It reads `~/.claude/projects`. It writes to `~/.mallow` (settings, history index, logs, backups), to `~/.claude/settings.json` only when you flip a switch, and to a desktop or Startup shortcut only when you ask.
 - Export for Claude copies text to your clipboard or saves a file. Nothing is uploaded.
 - The plugin talks only to the app on 127.0.0.1. There are no model calls and no telemetry.
