@@ -1,7 +1,10 @@
 __pycache__/
 *.pyc
 *.log
-runtime/.ready
+.unblocked
+dist/
+build/
+*.egg-info/
 .DS_Store
 Thumbs.db
 plugin/.claude-plugin/types/

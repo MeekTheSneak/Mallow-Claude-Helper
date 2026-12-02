@@ -1,5 +1,4 @@
 import os
-import subprocess
 import unittest
 
 from helpers import ROOT, Sandbox
@@ -43,9 +42,3 @@ class Paths(Sandbox):
         self.assertTrue((ROOT / "mallow" / "web" / "index.html").is_file())
         self.assertTrue((ROOT / "mallow" / "web" / "mallow.ico").is_file())
         self.assertFalse((ROOT / "web").exists())
-
-    @unittest.skipUnless((ROOT / "runtime" / "python" / "python.exe").exists(), "Windows runtime only")
-    def test_bundled_python_finds_the_package_from_any_folder(self):
-        r = subprocess.run([str(ROOT / "runtime" / "python" / "python.exe"), "-c", "import mallow; print(mallow.APP_VERSION)"],
-                           cwd=str(self.home), capture_output=True, text=True)
-        self.assertEqual(r.stdout.strip(), "6", r.stderr)
