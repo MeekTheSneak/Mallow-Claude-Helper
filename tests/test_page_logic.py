@@ -41,3 +41,20 @@ class PageLogic(unittest.TestCase):
         for needed in ('id="panel-live"', 'id="room"', 'id="rows"', 'role="listbox"', 'id="rowsMore"', 'id="detail"',
                        'id="actors"', 'id="summaryText"', 'id="furDefs"', 'aria-live="polite"'):
             self.assertIn(needed, html)
+
+
+class RemovedNames(unittest.TestCase):
+    """Phase 4 took units, the Thrift score and /api/report out of the page."""
+
+    # history.js is the batch B stub until Task 10 rewrites it; Task 10 removes this exception.
+    STILL_OLD = {"history.js"}
+
+    def test_no_removed_names_in_page_js(self):
+        banned = re.compile(r"thrift|getReport|/api/report|\bunits\b", re.I)
+        for js in sorted((WEB / "js").glob("*.js")):
+            if js.name in self.STILL_OLD:
+                continue
+            text = js.read_text(encoding="utf-8")
+            text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)           # comments may say "scene units"
+            text = re.sub(r"(?m)^\s*//.*$|\s//\s.*$", "", text)
+            self.assertIsNone(banned.search(text), f"{js.name} still uses a removed name: {banned.search(text)}")
