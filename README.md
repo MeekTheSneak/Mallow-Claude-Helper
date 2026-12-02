@@ -49,20 +49,22 @@ The plugin only watches: every tool call, prompt and turn passes through unchang
 
 ## The room
 
+Every Claude Code session you have open is a hamster in Mallow's room, with its project's name on a tag. What a hamster is doing is what its session is doing:
+
 | You see | It means |
 | --- | --- |
-| Mallow on the wheel | Claude is working |
-| Baby hamsters on the wheel | Subagents or parallel threads are running |
-| Mallow waving at the door | Claude finished and it's your turn |
-| Mallow holding a sign | Something wasted usage. Click him to see what and how to avoid it |
-| A beetle on the floor | A command Claude ran failed |
-| A yellow tip under the session | A good moment to save usage, like a big session that's ready for /clear |
+| A hamster on the wheel | That session is working. The wheel holds two; more working sessions run on the floor beside it |
+| A hamster holding a sign | That session needs your OK (a permission prompt) |
+| A hamster waving by the door | Claude finished: it's your turn |
+| A hamster asleep | That session is idle |
+| A hamster walking out of the door | That session ended |
+| Baby hamsters next to a hamster | Its subagents (up to 3 drawn; its row counts them all) |
 
-Three themes: **Day**, **Night**, and **Knight**, where Mallow and the babies fight a dragon instead of running the wheel. **Auto** follows your clock.
+The oldest session gets Mallow's own golden fur and wears his outfit; the next ones get sky, rose, mint, lavender and cocoa fur, and each keeps its colour while it's in the room. Up to 6 hamsters fit; when more sessions are open, the ones that need you get the places.
 
-Keys: `P` pet, `F` feed, `D` dance, `O` change outfit, `S` sound, `T` theme. Click the floor to drop a seed. Click a baby to see what it's working on.
+Under the room, each session has a row: its state, project, what it's doing, how full its context is, its notes, and a cache timer when it's your turn and the cache is about to cool. Click a row or a hamster to see that session's meters, subagents and notes.
 
-If you have several sessions open, use the picker above the session card to choose which one Mallow follows.
+Four themes: **Day**, **Night**, **Knight** (working means fighting the dragon) and **Auto**, which follows your clock. Theme, outfit, sound and notifications are on the Settings tab. Click the floor to drop a seed for a hamster that isn't busy.
 
 ## What a cold cache is
 
