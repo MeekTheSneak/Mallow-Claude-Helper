@@ -14,7 +14,13 @@ async function post(path, body) {
 }
 
 export const getLive = (since) => get(`/api/live?since=${encodeURIComponent(since)}`);
-export const getReport = () => get('/api/report');
+const qs = (o) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(v ?? '')}`).join('&');
+export const getHistorySummary = (f) => get(`/api/history/summary?${qs(f)}`);
+export const getHistorySessions = (f) => get(`/api/history/sessions?${qs(f)}`);
+export const getHistorySession = (id) => get(`/api/history/session?${qs({ id })}`);
+export const getHistoryExport = (f) => get(`/api/history/export?${qs(f)}`);
+export const getLimits = (range) => get(`/api/limits?${qs({ range })}`);
+export const retryTrims = () => post('/api/settings', { action: 'retry-trims' });
 export const getSettings = () => get('/api/settings');
 export const postSettings = (body) => post('/api/settings', body);
 export const ack = (id) => post('/api/ack', { id });

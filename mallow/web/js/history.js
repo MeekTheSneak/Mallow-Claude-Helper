@@ -1,7 +1,8 @@
 /* The History tab: Mallow 1.0's report of past sessions, moved here as it was (phase 4 redesigns it), minus the
    per-session mood face (spec 6.2's cut list). Two 1.0 bugs fixed on the way: one progress timer at a time, and
    the date range isn't switched to "All" while history is still being read. */
-import { getReport } from './api.js';
+// Stopgap until the History tab is rewritten (batch C): the old whole-report call is gone.
+const getReport = async () => ({ sessions: [], building: false, generated: new Date().toISOString() });
 import { esc, baseName as base, kTok } from './logic.js';
 import { icon } from './art.js';
 

@@ -10,9 +10,12 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import APP_VERSION, __version__, claude_settings, migrate, paths, shortcuts
+from . import APP_VERSION, __version__, claude_settings, history_query, migrate, paths, shortcuts
+from .brief import brief_name, build_brief
+from .limits import KINDS, LimitLog
 from .notify import Notifier
-from .plugin_state import MAX_BODY
+from .plugin_state import MAX_BODY, PluginSeen
+from .pricing import PRICING_CHECKED, PRICING_URL
 
 WEB = Path(__file__).resolve().parent / "web"
 CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -20,19 +23,25 @@ CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; c
                  ".png": "image/png", ".jpg": "image/jpeg", ".ico": "image/x-icon", ".json": "application/json"}
 REQUEST_TIMEOUT = 15            # seconds a client may take over its request; a stalled one stops holding a thread
 NOT_PAGE = ("/api/ping", "/api/plugin/state")   # the plugin's and the launcher's calls: no window is in use
+INSTALL_LINE = "/plugin install mallow --marketplace MeekTheSneak/Mallow-Claude-Helper"
+SHELL_INSTALL_LINE = "claude plugin install mallow --marketplace MeekTheSneak/Mallow-Claude-Helper"
+PLUGIN_DAYS = 7
+MAX_PROJECTS = 100          # project rows in the summary, so the answer stays small however many projects there are
 CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'"
 
 
 class App:
     """Everything the handler serves from. cli.py builds the real one; tests build one in a temp folder."""
 
-    def __init__(self, watcher, history, reports, alerts, port=0, notifier=None):
+    def __init__(self, watcher, history, reports, alerts, port=0, notifier=None, limits=None, seen=None):
         self.watcher = watcher
         self.history = history
         self.reports = reports
         self.alerts = alerts
         self.port = port
         self.notifier = notifier or Notifier()
+        self.limits = limits or LimitLog()
+        self.seen = seen or PluginSeen()
         self.last_request = time.time()
         self._notices = None
 
@@ -46,13 +55,75 @@ class App:
         migrate.ack(nid)
         self._notices = None
 
+    def retry_trims(self) -> dict:
+        status = migrate.retry_trims()
+        self._notices = None
+        return status
+
     def quit(self):
         threading.Timer(0.2, lambda: os._exit(0)).start()
 
 
+def plugin_status(app, now) -> dict:
+    """Is the plugin talking to Mallow now (live), has it within a week (installed), or not (missing)."""
+    live = sum(1 for r in app.reports.fresh().values() if r.get("state") != "ended")
+    state = "live" if live else ("installed" if app.seen.installed(PLUGIN_DAYS) else "missing")
+    return {"state": state, "lastSeen": app.seen.last_seen(), "liveSessions": live, "installLine": INSTALL_LINE,
+            "shellLine": SHELL_INSTALL_LINE, "days": PLUGIN_DAYS}
+
+
 def settings_state(app) -> dict:
     return {"switches": claude_settings.Switches().state(), "startup": shortcuts.startup_enabled(),
-            "notify": app.notifier.enabled, "platform": sys.platform, "settingsPath": str(paths.claude_settings_path())}
+            "notify": app.notifier.enabled, "platform": sys.platform, "settingsPath": str(paths.claude_settings_path()),
+            "plugin": plugin_status(app, time.time()), "trims": migrate.trims_status(),
+            "about": {"version": __version__, "dataDir": str(paths.state_dir()),
+                      "pricingChecked": PRICING_CHECKED, "pricingUrl": PRICING_URL}}
+
+
+def _arg(q, name, cap, default=""):
+    return (q.get(name) or [default])[0][:cap]
+
+
+def _range(q):
+    r = _arg(q, "range", 10, "30")
+    return r if r in history_query.RANGE_DAYS else "30"
+
+
+def _int(q, name, default):
+    try:
+        return int(_arg(q, name, 12, str(default)))
+    except ValueError:
+        return default
+
+
+def history_summary(app, q) -> dict:
+    app.history.refresh_async()
+    rng, project, text = _range(q), _arg(q, "project", 500, "all") or "all", _arg(q, "q", 80)
+    every = app.history.analyses()
+    sel = history_query.select(every, rng, project, text)
+    pickable = history_query.select(every, rng, "all", text)       # the project picker keeps every project in range
+    status = app.history.status()
+    return {"generated": status["generated"], "building": status["building"], "progress": status["progress"],
+            "root": status["root"], "range": rng, "project": project, "empty": not every,
+            "pricing": {"checked": PRICING_CHECKED, "url": PRICING_URL},
+            "totals": history_query.totals(sel), "findings": history_query.top_findings(sel),
+            "projects": history_query.project_rows(pickable)[:MAX_PROJECTS]}
+
+
+def history_sessions(app, q) -> dict:
+    sel = history_query.select(app.history.analyses(), _range(q), _arg(q, "project", 500, "all") or "all", _arg(q, "q", 80))
+    sort = _arg(q, "sort", 10, "new")
+    total, items = history_query.session_rows(sel, sort if sort in history_query.SORTS else "new",
+                                              _int(q, "offset", 0), _int(q, "limit", 25))
+    return {"total": total, "items": items}
+
+
+def history_export(app, q) -> dict:
+    project = _arg(q, "project", 500, "all") or "all"
+    sel = history_query.select(app.history.analyses(), _range(q), project, _arg(q, "q", 80))
+    scope = "all projects" if project == "all" else history_query._name(project)
+    return {"name": brief_name("all" if project == "all" else scope), "scope": scope, "sessions": len(sel),
+            "text": build_brief(sel, scope)}
 
 
 def make_handler(app):
@@ -137,10 +208,18 @@ def make_handler(app):
                 snap = app.watcher.snapshot(since)
                 snap["notices"] = app.notices()
                 return self._send(200, snap)
-            if path == "/api/report":
-                app.history.refresh_async()
-                # stopgap until phase 4's slice endpoints replace it
-                return self._send(200, {**app.history.status(), "sessions": app.history.analyses()})
+            if path == "/api/history/summary":
+                return self._send(200, history_summary(app, q))
+            if path == "/api/history/sessions":
+                return self._send(200, history_sessions(app, q))
+            if path == "/api/history/session":
+                sid = _arg(q, "id", 80)
+                found = next((a for a in app.history.analyses() if a["id"] == sid), None)
+                return self._send(200, {"session": found}) if found else self._send(404, {"error": "not found"})
+            if path == "/api/history/export":
+                return self._send(200, history_export(app, q))
+            if path == "/api/limits":
+                return self._send(200, {**app.limits.daily_peaks(_range(q)), "kinds": list(KINDS)})
             if path == "/api/settings":
                 return self._send(200, settings_state(app))
             return self._static(unquote(path))
@@ -179,6 +258,9 @@ def make_handler(app):
                 elif act == "notify":
                     ok = app.notifier.set_enabled(body.get("enabled") is True)
                     msg = "" if ok else "Mallow couldn't save this choice, so it lasts only until he closes."
+                elif act == "retry-trims":
+                    ok = app.retry_trims()["status"] in ("removed", "absent")
+                    msg = "" if ok else "Mallow couldn't read your Claude Code settings. Fix the file, then try again."
                 else:
                     ok, msg = False, "unknown action"
                 return self._send(200, {"ok": ok, "message": msg, **settings_state(app)})

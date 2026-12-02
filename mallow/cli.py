@@ -17,7 +17,8 @@ from .alerts import AlertBook
 from .history import HistoryIndex
 from .live import Watcher
 from .notify import Notifier
-from .plugin_state import PluginReports
+from .limits import LimitLog
+from .plugin_state import PluginReports, PluginSeen
 from .server import App, make_handler
 
 DEFAULT_PORT = 47321
@@ -91,7 +92,10 @@ def build_app(root, port):
     alerts, reports, notifier = AlertBook(), PluginReports(), Notifier()
     watcher = Watcher(root, alerts, reports)
     watcher.listeners.append(notifier.handle)
-    return App(watcher, HistoryIndex(root), reports, alerts, port, notifier)
+    limits, seen = LimitLog(), PluginSeen()
+    reports.listeners.append(seen.touch)
+    reports.listeners.append(lambda rep, now: limits.record(rep["limits"], now))
+    return App(watcher, HistoryIndex(root), reports, alerts, port, notifier, limits, seen)
 
 
 def parse_args(argv=None):

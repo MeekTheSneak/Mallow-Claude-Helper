@@ -52,6 +52,12 @@ class Wiring(Sandbox):
         self.assertIs(app.watcher.reports, app.reports)
 
 
+    def test_build_app_wires_limits_and_seen(self):
+        app = cli.build_app(self.projects, 0)
+        self.assertEqual(len(app.reports.listeners), 2)
+        self.assertEqual(app.reports.listeners[0], app.seen.touch)
+        self.assertTrue(app.limits.path.name == "limits.jsonl")
+
     def test_cli_uses_the_keyed_index_path(self):
         app = cli.build_app(self.home / "other-root", 0)
         self.assertTrue(app.history.index_path.name.startswith("index-"))
