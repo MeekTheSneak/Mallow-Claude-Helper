@@ -52,12 +52,15 @@ class Server(Sandbox):
         return r.status, js, r
 
     def test_page_uses_no_removed_endpoints(self):
-        js = (Path(__file__).resolve().parent.parent / "mallow" / "web" / "app.js").read_text(encoding="utf-8")
-        html = (Path(__file__).resolve().parent.parent / "mallow" / "web" / "index.html").read_text(encoding="utf-8")
-        self.assertNotIn("/api/harness", js)
-        self.assertNotIn("hInstall", js + html)
-        self.assertNotIn("<h3>Trims</h3>", html)
-        self.assertIn("/api/notices/ack", js)
+        web = Path(__file__).resolve().parent.parent / "mallow" / "web"
+        js = "".join(p.read_text(encoding="utf-8") for p in sorted((web / "js").glob("*.js")))
+        html = (web / "index.html").read_text(encoding="utf-8")
+        for gone in ("/api/harness", "/api/notify", "hInstall", "bPet", "bFeed", "bDance", "journal", "<h3>Trims</h3>"):
+            self.assertNotIn(gone, js + html, gone)
+        for used in ("/api/notices/ack", "/api/view", "/api/ack"):
+            self.assertIn(used, js, used)
+        for old in ("app.js", "art.js", "rooms.js"):
+            self.assertFalse((web / old).exists(), old)
 
     def test_ping(self):
         code, js, _ = self.req("GET", "/api/ping")

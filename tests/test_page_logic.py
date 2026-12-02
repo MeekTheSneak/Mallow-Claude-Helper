@@ -26,3 +26,18 @@ class PageLogic(unittest.TestCase):
             text = js.read_text(encoding="utf-8")
             for spec in re.findall(r"""^\s*import\b[^'"]*['"](\.[^'"]+)['"]""", text, re.M):
                 self.assertTrue((js.parent / spec).resolve().is_file(), f"{js.name} imports {spec}")
+
+    def test_the_page_loads_only_files_that_exist_and_has_no_inline_script(self):
+        html = (WEB / "index.html").read_text(encoding="utf-8")
+        refs = re.findall(r'(?:src|href)="([^"#:]+)"', html)
+        self.assertIn("js/main.js", refs)
+        for ref in refs:
+            self.assertTrue((WEB / ref).is_file(), ref)
+        self.assertEqual(re.findall(r"<script(?![^>]*\bsrc=)[^>]*>", html), [])     # the CSP allows no inline script
+        self.assertNotRegex(html, r"\son[a-z]+=")                                     # nor inline handlers
+
+    def test_the_dom_contract_for_the_page_check(self):
+        html = (WEB / "index.html").read_text(encoding="utf-8")
+        for needed in ('id="panel-live"', 'id="room"', 'id="rows"', 'role="listbox"', 'id="rowsMore"', 'id="detail"',
+                       'id="actors"', 'id="summaryText"', 'id="furDefs"', 'aria-live="polite"'):
+            self.assertIn(needed, html)
