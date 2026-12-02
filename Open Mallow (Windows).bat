@@ -9,10 +9,10 @@ if exist "%PYW%" (
   if not exist "%~dp0runtime\.ready" (
     powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -LiteralPath $env:MALLOW_DIR -Recurse -File | Unblock-File" >nul 2>nul && echo ok> "%~dp0runtime\.ready"
   )
-  start "" "%PYW%" "%~dp0mallow.py" --log "%USERPROFILE%\.mallow\launch.log"
+  start "" "%PYW%" -m mallow --log "%USERPROFILE%\.mallow\launch.log"
   exit /b
 )
-where pyw >nul 2>nul && (start "" pyw "%~dp0mallow.py" & exit /b)
-where pythonw >nul 2>nul && (start "" pythonw "%~dp0mallow.py" & exit /b)
+where pyw >nul 2>nul && (start "" pyw -m mallow & exit /b)
+where pythonw >nul 2>nul && (start "" pythonw -m mallow & exit /b)
 echo The runtime folder is missing. Download Mallow again from GitHub, or install Python 3 from python.org.
 pause
