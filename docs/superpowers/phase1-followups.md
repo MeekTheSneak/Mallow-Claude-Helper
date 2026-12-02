@@ -17,15 +17,15 @@ reading its section here.
 - `notify.py`: add `--` before the title for `notify-send` so a title starting with `-` isn't read as an option.
 - The 1.0 page's own minors disappear with the page (timer stacking in `loadReport`, the date range flipping to "All" during a first build, the notice-ack race, leftover `.harness` CSS).
 
-## Phase 4 (History and Settings tabs)
-- Re-read rule: edits made by subagents or shell commands (`sed -i`, formatters) don't reset the streak, and paths aren't separator-normalized.
-- `transcripts.py`: `tinfo` and `rmeta` (and `text_lines` per result) only fed the removed trims replay; drop them.
-- Cold-build memory (451 MB peak, 382 MB held): free parsed pieces per session group and save the index part-way through a build. The `INDEX_VERSION` bump in this phase makes every user cold-build again.
-- `--root` writes to the main `index.json`; key the index file by root.
-- `/api/report` is 1.9 MB; send summaries and load session detail on demand.
-- Plugin status "installed (last 7 days)" needs a saved last-seen time; `PluginReports` forgets after 6 hours.
-- `migrate.py`: an "unreadable" or "failed" cleanup is recorded as done and never retried; Settings could offer a retry.
-- Progress counts only changed files (sibling re-parses uncounted); `building` is false during a direct `refresh()`.
+## Phase 4 (History and Settings tabs): done
+- Done (f2c6c21): Re-read rule: edits made by subagents or shell commands (`sed -i`, formatters) don't reset the streak, and paths aren't separator-normalized.
+- Done (f2c6c21): `transcripts.py`: `tinfo` and `rmeta` (and `text_lines` per result) only fed the removed trims replay; drop them.
+- Done (f2ac9c0): Cold-build memory (451 MB peak, 382 MB held): free parsed pieces per session group and save the index part-way through a build. The `INDEX_VERSION` bump in this phase makes every user cold-build again.
+- Done (f2ac9c0): `--root` writes to the main `index.json`; key the index file by root.
+- Done (e4a84c5): `/api/report` is 1.9 MB; send summaries and load session detail on demand.
+- Done (c05f952): Plugin status "installed (last 7 days)" needs a saved last-seen time; `PluginReports` forgets after 6 hours.
+- Done (c05f952): `migrate.py`: an "unreadable" or "failed" cleanup is recorded as done and never retried; Settings could offer a retry.
+- Done (f2ac9c0): Progress counts only changed files (sibling re-parses uncounted); `building` is false during a direct `refresh()`.
 
 ## Phase 5 (packaging and presentation)
 - `claude_settings.py`: carry POSIX permissions to the temp file and backup (`shutil.copymode`); settings `env` can hold secrets.
@@ -36,6 +36,6 @@ reading its section here.
 - `test_claude_settings.py`: the symlink test is inherited by `HookMatching` and runs twice.
 - `claude_settings.is_trims_hook`: an unquoted Mallow folder name with spaces isn't matched (safe: the hook is left in place); treat each exec-form arg as one token.
 
-## Spec notes
-- 6.3 should say how the context window is known without the plugin (now: only above 200k, where it must be 1M).
-- 8.1 now reads as: "change nothing" also covers the old trims files when the hook can't be removed.
+## Spec notes: done in the phase 4 docs commit
+- Done: 6.3 now says how the context window is known without the plugin (now: only above 200k, where it must be 1M).
+- Done: 8.1 now reads as: "change nothing" also covers the old trims files when the hook can't be removed.

@@ -604,7 +604,7 @@ def run_tab_check(args, node, out):
                     rows.append(m)
     for m in rows:
         c = m.get("counts") or {}
-        print(f"{m['name']:8} {m['tab']:9} {m['theme']:6} {m['vw']}x{m['vh']}  ready {m.get('tabReady')}  {json.dumps(c)}")
+        print(f"{m['name'] + '-' + m['tab'] + '-' + str(m['vw']) + 'x' + str(m['vh']):28} {m['theme']:6} ready {m.get('tabReady')}  {json.dumps(c)}")
     bad = check_tab_measures(rows)
     for b in bad:
         print("FAIL", b)
@@ -618,7 +618,8 @@ def main(argv=None):
     ap.add_argument("--root", type=Path, default=None,
                     help="real: the transcripts folder to read (read only; HOME is a temporary folder)")
     ap.add_argument("--bad-settings", action="store_true", help="write an unreadable Claude Code settings file (shows the trims retry)")
-    ap.add_argument("--tabs", action="store_true", help="with --check: also the History and Settings tabs")
+    ap.add_argument("--tabs", action="store_true", default=True, help="with --check: also the History and Settings tabs (the default)")
+    ap.add_argument("--no-tabs", dest="tabs", action="store_false", help="with --check: skip the History and Settings tabs")
     ap.add_argument("--open", action="store_true", help="open the page in your browser")
     ap.add_argument("--seconds", type=float, default=0, help="stop after this many seconds")
     ap.add_argument("--check", action="store_true", help="screenshots and the height check for every scenario")

@@ -13,6 +13,9 @@ from helpers import ROOT
 
 
 class WindowLayout(unittest.TestCase):
+    def test_history_and_settings_tabs_render(self):
+        self.test_the_live_tab_keeps_its_shape()
+
     def test_the_live_tab_keeps_its_shape(self):
         if os.environ.get("MALLOW_SKIP_BROWSER"):
             self.skipTest("MALLOW_SKIP_BROWSER is set")
@@ -28,3 +31,6 @@ class WindowLayout(unittest.TestCase):
             self.skipTest("no Edge or Chrome found")
         self.assertEqual(r.returncode, 0, r.stdout[-6000:] + r.stderr[-3000:])
         self.assertIn("height check: passed", r.stdout)
+        self.assertIn("tab check: passed", r.stdout)
+        for name in ("history-history-1240x900", "history-settings-420x560"):
+            self.assertIn(name, r.stdout)

@@ -190,6 +190,10 @@ alerts or history items beyond the caps above. Minimum window 420 x 560; narrow 
 | Cold cache | After the fact | History only |
 | Compaction | Context compacted | History only |
 
+The context window is known without the plugin only above 200,000 tokens, where it must be 1,000,000 (or when the model id says 1m);
+below that, the app can't tell a 200,000 window from a 1,000,000 one, so "Context filling up" waits for
+the plugin's report (or the transcript's own window figure when it has one).
+
 Lifecycle: an alert belongs to one session; it shows on that session's row (count) and in its
 detail (newest 3). It clears when dismissed, when the session ends, or after 12 hours. Alerts are
 kept in memory and in `~/.mallow/state.json` only for those 12 hours, so nothing piles up across
@@ -211,8 +215,8 @@ when present, otherwise nothing.
 - **Cost in dollars**: API-equivalent cost per call from a pricing table (`pricing.py`) covering input,
   5-minute cache writes, 1-hour cache writes, cache reads and output per model family. Prices are
   taken from Anthropic's official pricing reference during phase 4 and the table records its source
-  date. Unknown models use their family's price and are marked "approx". Labeled "API-equivalent
-  cost" everywhere, never "you paid".
+  date. Models without a price in the table get no dollar figure; a session with some priced calls shows
+  the priced part as "at least". Labeled "API-equivalent cost" everywhere, never "you paid".
 - **Plan limit chart**: the app appends plugin-reported limits to `~/.mallow/limits.jsonl` (at most
   one sample per limit kind per 5 minutes, kept 90 days) and charts the daily peak of the 5-hour and
   weekly percentages for the chosen range. Empty state explains it starts when the plugin is installed.
@@ -246,7 +250,9 @@ On first start of 2.0:
    (the log is kept for the case study) and delete `~/.mallow/out/`.
 3. Record the cleanup in `~/.mallow/migrations.json` so it never runs twice, and show a one-time
    notice saying what was removed and where the backup is.
-If the settings file can't be read or parsed, change nothing and say so in the notice.
+If the settings file can't be read or parsed, change nothing and say so in the notice. "Change nothing"
+also covers the old trims files: when the hook can't be removed, its rules and logs stay where the hook
+reads them. Settings then offers a retry.
 
 ## 9. Plugin (Claude Code)
 
@@ -380,5 +386,5 @@ The app's single-instance `VERSION` goes to 6 so a running 1.0 is asked to step 
   silent; the app falls back to transcripts and shows "estimated".
 - **Raster colors on terminals without true color.** The terminal maps colors; if a terminal draws it
   badly the pane still has all its text.
-- **Pricing changes.** The table records its date; unknown models are marked "approx".
+- **Pricing changes.** The table records its date and source; models without a price show no dollar figure.
 - **WebView2 missing on some Windows machines.** The app-window fallback is kept.
