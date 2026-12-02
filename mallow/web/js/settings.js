@@ -3,6 +3,7 @@
 import { getSettings, postSettings, retryTrims } from './api.js';
 import { esc, plural } from './logic.js';
 import { icon } from './art.js';
+import { switchShape, needsRebuild } from './settingsLogic.js';
 import { prefs, OUTFITS, OUTFIT_NAMES } from './prefs.js';
 
 const $ = (s) => document.querySelector(s);
@@ -24,6 +25,7 @@ export class Settings {
   constructor({ onTheme, onHat, onSound }) {
     this.state = null;
     this.timer = 0;
+    this.shape = null;
     $('#outfit').innerHTML = OUTFITS.map((o) => `<option value="${o}">${esc(OUTFIT_NAMES[o])}</option>`).join('');
     document.querySelectorAll('#themes button').forEach((b) => b.addEventListener('click', () => { onTheme(b.dataset.pick); this.renderLook(); }));
     $('#outfit').addEventListener('change', (e) => onHat(e.target.value));
@@ -105,8 +107,16 @@ export class Settings {
     const s = this.state;
     if (!s) return;
     this.renderPlugin(s.plugin || { state: 'missing' });
-    $('#hTune').innerHTML = (s.switches || []).map((t) => `<li><div class="what"><label for="tune-${esc(t.id)}"><b>${esc(t.title)}${t.recommended ? '<span class="rec">recommended</span>' : ''}</b><span>${esc(t.desc)}</span></label></div>`
-      + `<label class="switch"><input type="checkbox" id="tune-${esc(t.id)}" data-tune="${esc(t.id)}" ${t.on ? 'checked' : ''}><i></i></label></li>`).join('');
+    const list = s.switches || [];
+    if (needsRebuild(this.shape, list)) {        // rebuilt only when the list itself changed, so keyboard focus stays on its switch
+      this.shape = switchShape(list);
+      $('#hTune').innerHTML = list.map((t) => `<li><div class="what"><label for="tune-${esc(t.id)}"><b>${esc(t.title)}${t.recommended ? '<span class="rec">recommended</span>' : ''}</b><span>${esc(t.desc)}</span></label></div>`
+        + `<label class="switch"><input type="checkbox" id="tune-${esc(t.id)}" data-tune="${esc(t.id)}"><i></i></label></li>`).join('');
+    }
+    for (const t of list) {
+      const box = document.getElementById(`tune-${t.id}`);
+      if (box) box.checked = !!t.on;
+    }
     $('#hStartup').checked = !!s.startup;
     $('#startupRow').hidden = !String(s.platform).startsWith('win');
     $('#notify').checked = !!s.notify;

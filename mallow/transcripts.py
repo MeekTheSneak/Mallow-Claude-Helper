@@ -225,6 +225,8 @@ class Session:
         self.tool_counts = Counter()
         self.compactions = []
         self.prompts = 0
+        self.prompt_keys = []      # (ts, text start) per prompt and (tid, name, ts) per tool use, so a resumed copy counts once
+        self.tool_keys = []
         self.first_ts = None
         self.last_ts = None
 
@@ -314,12 +316,14 @@ def parse_file(path):
                             tid = _str(b.get("id"), None)
                             s.tools[tid] = (name, tool_target(inp), sub)
                             s.tool_counts[name] += 1
+                            s.tool_keys.append((tid, name, ts))
                             if isinstance(inp, dict):
                                 note_events(s, name, inp, ts, sub)
             elif rtype == "user":
                 if isinstance(content, str):
                     if not rec.get("isMeta") and not sub and is_prompt_text(content.strip()):
                         s.prompts += 1
+                        s.prompt_keys.append((ts, content.strip()[:60]))
                         if not s.title:
                             s.title = content.strip().splitlines()[0][:90]
                 elif isinstance(content, list):
@@ -335,6 +339,7 @@ def parse_file(path):
                             t = _str(b.get("text")).strip()
                             if is_prompt_text(t):
                                 s.prompts += 1
+                                s.prompt_keys.append((ts, t[:60]))
                                 if not s.title:
                                     s.title = t.splitlines()[0][:90]
     for s in sessions.values():                         # only the big results are analysed, so only their tools stay
@@ -363,10 +368,16 @@ def merge_pieces(sid, pieces):
         out.results.extend(pc.results)
         out.read_events.extend(pc.read_events)
         out.edit_events.extend(pc.edit_events)
-        out.tool_counts.update(pc.tool_counts)
+        out.tool_keys.extend(pc.tool_keys)
         out.compactions.extend(pc.compactions)
-        out.prompts += pc.prompts
+        out.prompt_keys.extend(pc.prompt_keys)
     # a resumed copy repeats events, so equal ones count once
+    out.results = list(dict.fromkeys(out.results))
+    out.compactions = list(dict.fromkeys(out.compactions))
+    out.prompt_keys = list(dict.fromkeys(out.prompt_keys))
+    out.tool_keys = list(dict.fromkeys(out.tool_keys))
+    out.prompts = len(out.prompt_keys)
+    out.tool_counts = Counter(k[1] for k in out.tool_keys)
     out.read_events = list(dict.fromkeys(out.read_events))
     out.edit_events = list(dict.fromkeys(out.edit_events))
     out.reads = longest_runs(out.read_events, out.edit_events)

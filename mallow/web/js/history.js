@@ -289,6 +289,7 @@ export class History {
 
   async openSession(id, opener) {
     this.opener = opener;
+    const gen = (this.openGen = (this.openGen || 0) + 1);
     const dlg = $('#sessionDlg');
     $('#sdTitle').textContent = 'Session';
     $('#sdBody').innerHTML = '<p class="h-note">Loading.</p>';
@@ -296,10 +297,11 @@ export class History {
     $('#sdTitle').focus();
     try {
       const { session: s } = await getHistorySession(id);
+      if (gen !== this.openGen) return;
       $('#sdTitle').textContent = s.title;
       $('#sdBody').innerHTML = this.sessionHTML(s);
     } catch (e) {
-      $('#sdBody').innerHTML = `<p class="h-error">${esc(LOAD_ERROR)}</p>`;
+      if (gen === this.openGen) $('#sdBody').innerHTML = `<p class="h-error">${esc(LOAD_ERROR)}</p>`;
     }
   }
 

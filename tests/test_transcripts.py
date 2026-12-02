@@ -180,3 +180,19 @@ class Rereads(Sandbox):
     def test_norm_path(self):
         self.assertEqual(T.norm_path(r"C:\W\a\b.py"), "c:/w/a/b.py")
         self.assertEqual(T.norm_path("/W//a/"), "/W/a")
+
+
+class ResumedCopy(Sandbox):
+    def test_a_copy_of_a_session_counts_prompts_compactions_results_and_tools_once(self):
+        t = Transcript()
+        t.prompt("go")
+        t.result(t.tool("Read", {"file_path": "/a.txt"}, tid="tu1"), "x" * 100_000)
+        t.compact()
+        t.reply("ok")
+        p = t.write(self.projects / "-w" / "s1.jsonl")
+        (self.projects / "-w" / "s9.jsonl").write_text(p.read_text(encoding="utf-8"), encoding="utf-8")
+        s = T.load_sessions(self.projects)["s1"]
+        self.assertEqual(s.prompts, 1)
+        self.assertEqual(len(s.compactions), 1)
+        self.assertEqual(len(s.results), 1)
+        self.assertEqual(s.tool_counts["Read"], 1)

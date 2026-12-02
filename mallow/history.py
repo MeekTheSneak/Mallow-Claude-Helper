@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import threading
 import time
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -17,6 +17,7 @@ HEAVY_BASELINE = 30_000
 INDEX_VERSION = 2
 SAVE_EVERY_SECONDS = 20.0
 FRESH_SECONDS = 60
+PIECE_CACHE_FILES = 256     # parsed files kept in memory so a live session's unchanged siblings are not read again
 
 BIG_FIXES = {
     "Read": "Read it by line range, or add a short outline of the file to CLAUDE.md.",
@@ -174,6 +175,8 @@ class HistoryIndex:
         self.generated = None
         self.progress = {"done": 0, "total": 0}
         self.peak_held = 0
+        self._pieces = OrderedDict()          # path -> (size, mtime, parsed pieces), newest last
+        self._changing = set()                # files this refresh will re-read: never served from the cache
         self._running = False
         self._scheduled = False
         self.last_refresh = 0.0
@@ -240,12 +243,39 @@ class HistoryIndex:
             done = self.progress["done"] + 1
             self.progress = {"done": done, "total": max(self.progress["total"], done)}
 
+    def _cached(self, path):
+        """Pieces of an unchanged file from an earlier read, or None. Only used for files not in this refresh's change set."""
+        with self.lock:
+            hit = self._pieces.get(path)
+            meta = self.files.get(path)
+            if hit and meta and path not in self._changing and hit[0] == meta["size"] and hit[1] == meta["mtime"]:
+                self._pieces.move_to_end(path)
+                return hit[2]
+        return None
+
+    def _parse_keep(self, path):
+        """Parse a sibling and remember it under the size and mtime recorded for it."""
+        out = self._parse(path)
+        self._remember(path, out)
+        return out
+
+    def _remember(self, path, pieces, meta=None):
+        with self.lock:
+            m = meta or self.files.get(path)
+            if not m:
+                return
+            size, mtime = (m if isinstance(m, tuple) else (m["size"], m["mtime"]))
+            self._pieces[path] = (size, mtime, pieces)
+            self._pieces.move_to_end(path)
+            while len(self._pieces) > PIECE_CACHE_FILES:
+                self._pieces.popitem(last=False)
+
     def _analyse(self, sid, holders, cache):
         """One session from every file that holds it. cache: path -> parsed pieces, shared across the unit."""
         pieces = []
         for p in holders:
             if p not in cache:
-                cache[p] = self._parse(p)
+                cache[p] = self._cached(p) or self._parse_keep(p)
                 self._tick()
             if sid in cache[p]:
                 pieces.append(cache[p][sid])
@@ -291,7 +321,9 @@ class HistoryIndex:
             stale = set().union(*prev.values(), *[set(self.files[p]["sids"]) for p in gone])
             for p in gone:
                 self.files.pop(p, None)
+                self._pieces.pop(p, None)
             changed_set = set(changed)
+            self._changing = set(changed)
             siblings = [p for p, m in self.files.items() if p not in changed_set and stale.intersection(m["sids"])]
             self.progress = {"done": 0, "total": len(changed) + len(siblings)}
         self.peak_held = 0
@@ -318,6 +350,10 @@ class HistoryIndex:
                 for p in unit:
                     size, mtime = found[p]
                     self.files[p] = {"size": size, "mtime": mtime, "sids": sorted(cache[p])}
+            for p in unit:
+                self._remember(p, cache[p], found[p])
+            with self.lock:
+                self._changing -= set(unit)
             touched_all |= touched
             del cache
             if self.clock() - last_save >= SAVE_EVERY_SECONDS:

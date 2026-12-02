@@ -69,7 +69,8 @@ class Validate(unittest.TestCase):
     def test_never_raises_on_anything(self):
         for junk in (None, 5, "x", [], {"v": 1, "session": "s", "state": "working", "subagents": [{"id": 5}],
                                          "limits": [None, {"kind": "k", "percent": [1]}]}):
-            P.validate(junk)
+            r, err = P.validate(junk)
+            self.assertTrue(isinstance(r, dict) if err is None or err == "" else (r is None and isinstance(err, str)))
 
 
 class Store(unittest.TestCase):

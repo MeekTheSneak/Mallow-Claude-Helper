@@ -376,3 +376,39 @@ class Speed(Sandbox):
         elapsed = time.perf_counter() - t0
         self.assertEqual(n, 1000)
         self.assertLess(elapsed, 2.0)
+
+
+class LiveRefresh(Sandbox):
+    """A live session rewrites its main file constantly: a refresh must not read its unchanged siblings again."""
+
+    def build(self, subs=5):
+        p = five_turns().write(self.projects / "-p" / "s1.jsonl")
+        for i in range(subs):
+            sub = Transcript("s1")
+            sub.prompt("look")
+            sub.reply("found")
+            sub.write(self.projects / "-p" / "s1" / "subagents" / f"agent-{i}.jsonl")
+        ix = history.HistoryIndex(self.projects, self.home / ".mallow" / "index.json")
+        ix.refresh()
+        return p, ix
+
+    def test_unchanged_refresh_parses_nothing(self):
+        _p, ix = self.build()
+        with mock.patch.object(history, "parse_file", side_effect=AssertionError("parsed")):
+            self.assertFalse(ix.refresh())
+
+    def test_appended_live_session_parses_only_its_changed_file(self):
+        p, ix = self.build()
+        before = ix.analyses()[0]["calls"]
+        more = Transcript("s1", start=history_t0_plus())
+        more.prompt("again")
+        more.reply("ok")
+        more.write(p)
+        parsed = []
+        real = history.parse_file
+        with mock.patch.object(history, "parse_file", lambda path: parsed.append(path.name) or real(path)):
+            self.assertTrue(ix.refresh())
+        self.assertEqual(parsed, ["s1.jsonl"])
+        got = ix.analyses()[0]
+        self.assertEqual(got["calls"], before + 1)
+        self.assertEqual(got["subCalls"], 5)

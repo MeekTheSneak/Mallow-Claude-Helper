@@ -13,9 +13,6 @@ from helpers import ROOT
 
 
 class WindowLayout(unittest.TestCase):
-    def test_history_and_settings_tabs_render(self):
-        self.test_the_live_tab_keeps_its_shape()
-
     def test_the_live_tab_keeps_its_shape(self):
         if os.environ.get("MALLOW_SKIP_BROWSER"):
             self.skipTest("MALLOW_SKIP_BROWSER is set")
