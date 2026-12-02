@@ -1,11 +1,11 @@
-/* Mallow's window: polls the app every second and hands the live records to the rows and the detail; tabs, the
-   one-time notice, the theme, and what the page tells the app about itself. Task 8 adds the room's hamsters. */
+/* Mallow's window: polls the app every second and hands the live records to the room and the rows; tabs, the
+   one-time notice, the theme, and what the page tells the app about itself (spec 6). */
 import * as api from './api.js';
 import { prefs, setPref } from './prefs.js';
 import { effectiveTheme, pickRoom, assignFurs, defaultSelection } from './logic.js';
 import { loadSprites } from './art.js';
-import { roomMarkup, wheelMarkup } from './rooms.js';
 import { furFilterDefs } from './furs.js';
+import { Room } from './room.js';
 import { Sessions } from './sessions.js';
 import { History } from './history.js';
 import { Settings } from './settings.js';
@@ -13,8 +13,9 @@ import { Settings } from './settings.js';
 const $ = (s) => document.querySelector(s);
 const html = document.documentElement;
 const app = { seq: null, offset: 0, connected: false, records: [], limits: [], roomIds: [], furs: new Map(),
-  selected: null, acked: new Set(), dismissed: new Set(), theme: null };
+  selected: null, acked: new Set(), dismissed: new Set() };
 let sessions = null;
+let room = null;
 
 /* keyboard use turns transitions off (design-craft motion rule) */
 addEventListener('keydown', () => { html.dataset.input = 'keyboard'; });
@@ -27,15 +28,13 @@ const view = () => ({ records: app.records, limits: app.limits, roomIds: app.roo
 function applyTheme() {
   const t = effectiveTheme(prefs.theme);
   html.dataset.theme = t;
-  if (t === app.theme) return;
-  app.theme = t;
-  $('#roomArt').innerHTML = roomMarkup(t);
-  $('#wheelLayer').innerHTML = wheelMarkup(t);
+  room.setTheme(t);
 }
 
 function select(id) {
   if (!id || id === app.selected) return;
   app.selected = id;
+  room.setSelected(id);
   sessions.render(view());
   sendView();
 }
@@ -56,8 +55,14 @@ function hideDismissed(r) {
 function handleEvent(ev) {
   const who = ev.project || 'A session';
   if (ev.type === 'state' && ev.from) {
-    if (ev.to === 'needs_ok') sessions.announce(`${who} needs your OK`);
-    else if (ev.to === 'your_turn' && (ev.from === 'working' || ev.from === 'needs_ok')) sessions.announce(`Your turn in ${who}`);
+    if (ev.to === 'needs_ok') {
+      sessions.announce(`${who} needs your OK`);
+      room.sfx('ding');
+    } else if (ev.to === 'your_turn' && (ev.from === 'working' || ev.from === 'needs_ok')) {
+      sessions.announce(`Your turn in ${who}`);
+      room.say(ev.session, 'Your turn!', 4000);
+      room.sfx('tada');
+    }
   } else if (ev.type === 'ended') {
     sessions.announce(`${who} ended`);
   }
@@ -86,9 +91,12 @@ function onLive(data) {
   app.records = (data.records || []).map(hideDismissed);
   app.limits = data.limits || [];
   app.roomIds = pickRoom(app.records);
-  app.furs = assignFurs(app.furs, app.records.filter((r) => app.roomIds.includes(r.id)));
+  const inRoom = app.roomIds.map((id) => app.records.find((r) => r.id === id));
+  app.furs = assignFurs(app.furs, inRoom);
   const was = app.selected;
   app.selected = defaultSelection(app.records, app.selected);
+  room.update(inRoom, app.furs);
+  room.setSelected(app.selected);
   sessions.render(view());
   if (!first) for (const ev of data.events || []) handleEvent(ev);
   renderNotice(data.notices || []);
@@ -149,11 +157,12 @@ function initTabs(history, settings) {
 async function start() {
   $('#furDefs').innerHTML = furFilterDefs();
   sessions = new Sessions({ onSelect: select, onDismiss: dismiss });
+  room = new Room({ svg: $('#scene'), roomEl: $('#room'), tagsEl: $('#tags'), bubbleEl: $('#bubble'), onSelect: select });
   const history = new History();
   const settings = new Settings({
     onTheme: (v) => { setPref('theme', v); applyTheme(); },
-    onHat: (v) => setPref('hat', v),
-    onSound: (v) => setPref('sound', v),
+    onHat: (v) => { setPref('hat', v); room.setHat(v); },
+    onSound: (v) => { setPref('sound', v); room.setSound(v); },
   });
   initTabs(history, settings);
   try {
@@ -162,10 +171,12 @@ async function start() {
     $('#summaryText').textContent = "Mallow couldn't load his pictures. Open him with the launcher.";
     return;
   }
+  room.setHat(prefs.hat);
+  room.setSound(prefs.sound);
   applyTheme();
   setInterval(applyTheme, 20000);
   setInterval(() => sessions.render({ now: nowSec() }), 1000);         // cache timers
-  html.dataset.settled = '1';
+  setInterval(() => { html.dataset.settled = room.isSettled() ? '1' : '0'; }, 250);
   sendView(true);
   loop();
 }
