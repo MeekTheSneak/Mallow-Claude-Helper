@@ -43,16 +43,70 @@ def _str(v, default=""):
     return v if isinstance(v, str) else default
 
 
-def note_read_or_edit(s, name: str, inp: dict) -> None:
-    """Counts full reads of a file with no edit to it in between; s.reads keeps the longest such run."""
-    fp = inp.get("file_path") or inp.get("notebook_path")
-    if not fp or not isinstance(fp, str):
-        return
-    if name in EDIT_TOOLS:
-        s.read_streak[fp] = 0
-    elif name == "Read" and not (inp.get("offset") or inp.get("limit")) and not is_scratch(fp):
-        s.read_streak[fp] = s.read_streak.get(fp, 0) + 1
-        s.reads[fp] = max(s.reads[fp], s.read_streak[fp])
+BIG_RESULT_TOKENS = 5_000
+
+_DRIVE = re.compile(r"^[A-Za-z]:/")
+
+
+def norm_path(p) -> str:
+    """One spelling per file: forward slashes, no doubled or trailing slash, drive paths lower-cased."""
+    p = re.sub(r"/+", "/", str(p or "").replace("\\", "/"))
+    if len(p) > 1:
+        p = p.rstrip("/")
+    return p.lower() if _DRIVE.match(p) else p
+
+
+def _word(*names):
+    return r"(?<![\w./-])(?:" + "|".join(names) + r")(?![\w-])"
+
+
+_BULK = re.compile("|".join([
+    _word("prettier", "black", "ruff", "gofmt", "rustfmt", "clang-format", "isort", "autopep8", "dos2unix"),
+    r"\beslint\b[^|;&\n]*--fix",
+    r"\bgit\s+(?:checkout|restore|stash|apply|pull|merge|rebase|reset|cherry-pick|am)\b"]), re.I)
+_MUTATING = re.compile("|".join([
+    r"\bsed\b[^|;&\n]*\s(?:-[a-zA-Z]*i|--in-place)",
+    r"\bperl\b[^|;&\n]*\s-[a-zA-Z]*i",
+    _word("tee", "mv", "cp", "rm", "patch", "Set-Content", "Add-Content", "Out-File", "Move-Item", "Copy-Item",
+          "Remove-Item"),
+    r"(?:^|\s)\d?>>?(?![>&])\s*(?!/dev/null\b)\S"]), re.I)
+
+
+def shell_edits(command) -> list:
+    """What a shell command may have changed: [] for nothing, [None] for a bulk rewrite of unnamed files, or
+    [text] (the normalized, lower-cased command) for a mutating command, resolved against the paths read so far
+    when streaks are computed."""
+    text = str(command or "").replace("\\", "/").lower()
+    if _BULK.search(text):
+        return [None]
+    if _MUTATING.search(text):
+        return [text]
+    return []
+
+
+def longest_runs(reads, edits) -> Counter:
+    """Longest run of full reads per path with no edit of it in between. reads: [(ts, path)];
+    edits: [(ts, path | None | ("cmd", text))]. An edit of a path resets that path, None resets every path,
+    and a command resets the paths read so far that it names (by full path or by a file name of 3+ characters)."""
+    events = [(ts, 0, p) for ts, p in reads if ts is not None] + [(ts, 1, p) for ts, p in edits if ts is not None]
+    events.sort(key=lambda e: (e[0], e[1]))
+    streak, best = {}, Counter()
+    for _ts, kind, p in events:
+        if kind == 0:
+            streak[p] = streak.get(p, 0) + 1
+            best[p] = max(best[p], streak[p])
+        elif p is None:
+            streak.clear()
+        elif isinstance(p, tuple):
+            text = p[1]
+            for path in list(streak):
+                base = path.rsplit("/", 1)[-1]
+                if path.lower() in text or (len(base) >= 3 and base.lower() in text):
+                    streak[path] = 0
+        else:
+            streak[p] = 0
+    return best
+
 
 def parse_ts(s):
     """An ISO timestamp as an aware datetime (no zone means UTC), or None for anything else."""
@@ -66,17 +120,6 @@ def parse_ts(s):
         return t
     except (ValueError, OverflowError, OSError):
         return None
-
-
-def text_lines(content):
-    if isinstance(content, str):
-        return content.count("\n") + 1
-    n = 0
-    if isinstance(content, list):
-        for block in content:
-            if isinstance(block, dict) and block.get("type") == "text":
-                n += block.get("text", "").count("\n") + 1
-    return n
 
 
 def text_len(content):
@@ -175,11 +218,10 @@ class Session:
         self.summary = None
         self.calls = []
         self.tools = {}
-        self.results = []
-        self.tinfo = {}            # tool_use_id -> {ranged, cmd}
-        self.rmeta = {}            # tool_use_id -> {lines, err}
-        self.reads = Counter()
-        self.read_streak = {}         # path -> full reads since its last edit
+        self.results = []          # (tool_use_id, chars, ts, sub) of big results only
+        self.read_events = []      # (ts, path): full reads on the main thread
+        self.edit_events = []      # (ts, path | None | ("cmd", text)): edits from any thread
+        self.reads = Counter()     # path -> longest run of full reads with no edit between (set when merged)
         self.tool_counts = Counter()
         self.compactions = []
         self.prompts = 0
@@ -193,6 +235,20 @@ class Session:
             self.first_ts = ts
         if self.last_ts is None or ts > self.last_ts:
             self.last_ts = ts
+
+
+def note_events(s, name, inp, ts, sub) -> None:
+    """Records the reads and edits that the re-read rule needs. Edits count from every thread; reads from the main one."""
+    fp = inp.get("file_path") or inp.get("notebook_path")
+    if name in EDIT_TOOLS:
+        if fp and isinstance(fp, str):
+            s.edit_events.append((ts, norm_path(fp)))
+    elif name == "Read":
+        if not sub and fp and isinstance(fp, str) and not (inp.get("offset") or inp.get("limit")) and not is_scratch(fp):
+            s.read_events.append((ts, norm_path(fp)))
+    elif name in ("Bash", "PowerShell"):
+        for e in shell_edits(inp.get("command")):
+            s.edit_events.append((ts, None if e is None else ("cmd", e)))
 
 
 def is_prompt_text(t):
@@ -257,12 +313,9 @@ def parse_file(path):
                             inp = b.get("input") or {}
                             tid = _str(b.get("id"), None)
                             s.tools[tid] = (name, tool_target(inp), sub)
-                            if isinstance(inp, dict):
-                                s.tinfo[tid] = {"ranged": bool(inp.get("offset") or inp.get("limit")), "cmd": str(inp.get("command") or "")[:300],
-                                                          "bg": bool(inp.get("run_in_background"))}
                             s.tool_counts[name] += 1
-                            if not sub and isinstance(inp, dict):
-                                note_read_or_edit(s, name, inp)
+                            if isinstance(inp, dict):
+                                note_events(s, name, inp, ts, sub)
             elif rtype == "user":
                 if isinstance(content, str):
                     if not rec.get("isMeta") and not sub and is_prompt_text(content.strip()):
@@ -275,14 +328,18 @@ def parse_file(path):
                             continue
                         if b.get("type") == "tool_result":
                             tid = _str(b.get("tool_use_id"), None)
-                            s.results.append((tid, text_len(b.get("content")), ts, sub))
-                            s.rmeta[tid] = {"lines": text_lines(b.get("content")), "err": bool(b.get("is_error"))}
+                            n = text_len(b.get("content"))
+                            if n >= BIG_RESULT_TOKENS * CHARS_PER_TOKEN:
+                                s.results.append((tid, n, ts, sub))
                         elif b.get("type") == "text" and not sub and not rec.get("isMeta"):
                             t = _str(b.get("text")).strip()
                             if is_prompt_text(t):
                                 s.prompts += 1
                                 if not s.title:
                                     s.title = t.splitlines()[0][:90]
+    for s in sessions.values():                         # only the big results are analysed, so only their tools stay
+        keep = {r[0] for r in s.results}
+        s.tools = {k: v for k, v in s.tools.items() if k in keep}
     return sessions
 
 
@@ -303,14 +360,16 @@ def merge_pieces(sid, pieces):
             seen.add(c["key"])
             out.calls.append(c)
         out.tools.update(pc.tools)
-        out.tinfo.update(pc.tinfo)
-        out.rmeta.update(pc.rmeta)
         out.results.extend(pc.results)
-        for path, n in pc.reads.items():
-            out.reads[path] = max(out.reads[path], n)
+        out.read_events.extend(pc.read_events)
+        out.edit_events.extend(pc.edit_events)
         out.tool_counts.update(pc.tool_counts)
         out.compactions.extend(pc.compactions)
         out.prompts += pc.prompts
+    # a resumed copy repeats events, so equal ones count once
+    out.read_events = list(dict.fromkeys(out.read_events))
+    out.edit_events = list(dict.fromkeys(out.edit_events))
+    out.reads = longest_runs(out.read_events, out.edit_events)
     return out
 
 

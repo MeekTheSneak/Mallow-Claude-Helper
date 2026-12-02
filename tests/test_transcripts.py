@@ -1,4 +1,6 @@
-from helpers import Sandbox, Transcript
+from datetime import timedelta
+
+from helpers import T0, Sandbox, Transcript
 
 from mallow import transcripts as T
 
@@ -64,3 +66,117 @@ class Parse(Sandbox):
 
     def test_powershell_counts_as_a_command(self):
         self.assertEqual(T.activity_for("PowerShell", {"command": "npm test"}), ("bash", "run npm test"))
+
+
+def _reads(t, path, n):
+    for _ in range(n):
+        t.result(t.tool("Read", {"file_path": path}))
+
+
+class Rereads(Sandbox):
+    def load(self, t, name="s1"):
+        t.write(self.projects / "-w" / f"{name}.jsonl")
+        return T.load_sessions(self.projects)[name]
+
+    def test_reread_counts_across_slash_styles(self):
+        t = Transcript()
+        t.prompt("go")
+        for p in (r"C:\w\a.py", "c:/w/a.py", "C:/w/a.py"):
+            t.result(t.tool("Read", {"file_path": p}))
+        s = self.load(t)
+        self.assertEqual(list(s.reads.values()), [3])
+        self.assertEqual(len(s.reads), 1)
+
+    def test_posix_paths_stay_case_sensitive(self):
+        t = Transcript()
+        t.prompt("go")
+        _reads(t, "/w/A.py", 2)
+        _reads(t, "/w/a.py", 1)
+        s = self.load(t)
+        self.assertEqual((s.reads["/w/A.py"], s.reads["/w/a.py"]), (2, 1))
+
+    def test_subagent_edit_resets_the_streak(self):
+        t = Transcript()
+        t.prompt("go")
+        _reads(t, "/w/a.py", 2)
+        t.write(self.projects / "-w" / "s1.jsonl")
+        sub = Transcript("s1", start=T0 + timedelta(minutes=5))
+        sub.prompt("fix")
+        sub.result(sub.tool("Edit", {"file_path": "/w/a.py", "old_string": "x", "new_string": "y"}))
+        sub.write(self.projects / "-w" / "s1" / "subagents" / "agent-1.jsonl")
+        t2 = Transcript(start=T0 + timedelta(minutes=10))
+        _reads(t2, "/w/a.py", 2)
+        t2.write(self.projects / "-w" / "s1.jsonl")
+        s = T.load_sessions(self.projects)["s1"]
+        self.assertEqual(s.reads["/w/a.py"], 2)
+
+    def test_shell_edit_resets_the_streak(self):
+        for tool, cmd in [("Bash", "sed -i 's/a/b/' /w/a.py"), ("PowerShell", "Set-Content a.py 'x'"),
+                          ("Bash", "gofmt -w .")]:
+            t = Transcript()
+            t.prompt("go")
+            _reads(t, "/w/a.py", 2)
+            t.result(t.tool(tool, {"command": cmd}))
+            _reads(t, "/w/a.py", 2)
+            s = self.load(t)
+            self.assertEqual(s.reads["/w/a.py"], 2, cmd)
+            (self.projects / "-w" / "s1.jsonl").unlink()
+
+    def test_a_harmless_shell_command_does_not_reset(self):
+        t = Transcript()
+        t.prompt("go")
+        _reads(t, "/w/a.py", 1)
+        t.result(t.tool("Bash", {"command": "git status"}))
+        _reads(t, "/w/a.py", 1)
+        t.result(t.tool("Bash", {"command": "grep foo /w/a.py"}))
+        _reads(t, "/w/a.py", 1)
+        self.assertEqual(self.load(t).reads["/w/a.py"], 3)
+
+    def test_edit_then_read_restarts_from_one(self):
+        t = Transcript()
+        t.prompt("go")
+        _reads(t, "/w/a.py", 2)
+        t.result(t.tool("Edit", {"file_path": "/w/a.py", "old_string": "x", "new_string": "y"}))
+        _reads(t, "/w/a.py", 3)
+        self.assertEqual(self.load(t).reads["/w/a.py"], 3)
+
+    def test_scratch_and_ranged_reads_do_not_count(self):
+        t = Transcript()
+        t.prompt("go")
+        for _ in range(3):
+            t.result(t.tool("Read", {"file_path": "/w/a.py", "limit": 5}))
+            t.result(t.tool("Read", {"file_path": "/tmp/n.txt"}))
+            t.result(t.tool("Read", {"file_path": "C:/Users/x/AppData/Local/Temp/claude/s/scratchpad/n.md"}))
+        self.assertEqual(len(self.load(t).reads), 0)
+
+    def test_session_no_longer_keeps_trims_data(self):
+        s = T.Session("x")
+        for name in ("tinfo", "rmeta", "read_streak"):
+            self.assertFalse(hasattr(s, name), name)
+        self.assertFalse(hasattr(T, "text_lines"))
+
+    def test_only_big_results_are_kept(self):
+        t = Transcript()
+        t.prompt("go")
+        big = t.tool("Read", {"file_path": "/w/big.txt"})
+        t.result(big, "x" * 100_000)
+        small = t.tool("Read", {"file_path": "/w/small.txt"})
+        t.result(small, "y" * 100)
+        s = self.load(t)
+        self.assertEqual(len(s.results), 1)
+        self.assertEqual(list(s.tools), [big])
+
+    def test_merge_computes_reads_over_both_files(self):
+        t = Transcript()
+        t.prompt("go")
+        _reads(t, "/w/a.py", 2)
+        t.write(self.projects / "-w" / "s1.jsonl")
+        t2 = Transcript(start=T0 + timedelta(minutes=5))
+        _reads(t2, "/w/a.py", 1)
+        t2.write(self.projects / "-w" / "s1-copy.jsonl")     # a resumed copy holding the same session id
+        s = T.load_sessions(self.projects)["s1"]
+        self.assertEqual(s.reads["/w/a.py"], 3)
+
+    def test_norm_path(self):
+        self.assertEqual(T.norm_path(r"C:\W\a\b.py"), "c:/w/a/b.py")
+        self.assertEqual(T.norm_path("/W//a/"), "/W/a")
