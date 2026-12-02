@@ -10,7 +10,8 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import APP_VERSION, __version__, claude_settings, migrate, notify, paths, shortcuts
+from . import APP_VERSION, __version__, claude_settings, migrate, paths, shortcuts
+from .notify import Notifier
 from .plugin_state import MAX_BODY
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -25,21 +26,33 @@ CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data
 class App:
     """Everything the handler serves from. cli.py builds the real one; tests build one in a temp folder."""
 
-    def __init__(self, watcher, history, reports, alerts, port=0):
+    def __init__(self, watcher, history, reports, alerts, port=0, notifier=None):
         self.watcher = watcher
         self.history = history
         self.reports = reports
         self.alerts = alerts
         self.port = port
+        self.notifier = notifier or Notifier()
         self.last_request = time.time()
+        self._notices = None
+
+    def notices(self) -> list:
+        """The one-time notices (migrations.json), read once and kept until one is acknowledged."""
+        if self._notices is None:
+            self._notices = migrate.notices()
+        return [dict(n) for n in self._notices]
+
+    def ack_notice(self, nid) -> None:
+        migrate.ack(nid)
+        self._notices = None
 
     def quit(self):
         threading.Timer(0.2, lambda: os._exit(0)).start()
 
 
-def settings_state() -> dict:
+def settings_state(app) -> dict:
     return {"switches": claude_settings.Switches().state(), "startup": shortcuts.startup_enabled(),
-            "platform": sys.platform, "settingsPath": str(paths.claude_settings_path())}
+            "notify": app.notifier.enabled, "platform": sys.platform, "settingsPath": str(paths.claude_settings_path())}
 
 
 def make_handler(app):
@@ -122,13 +135,13 @@ def make_handler(app):
                 except ValueError:
                     since = 0
                 snap = app.watcher.snapshot(since)
-                snap["notices"] = migrate.notices()
+                snap["notices"] = app.notices()
                 return self._send(200, snap)
             if path == "/api/report":
                 app.history.refresh_async()
                 return self._send(200, app.history.report())
             if path == "/api/settings":
-                return self._send(200, settings_state())
+                return self._send(200, settings_state(app))
             return self._static(unquote(path))
 
         def _static(self, path):
@@ -160,19 +173,23 @@ def make_handler(app):
                     ok, msg = claude_settings.Switches().set(str(body.get("id")), body.get("enabled") is True)
                 elif act == "startup":
                     ok, msg = shortcuts.set_startup(body.get("enabled") is True), ""
+                elif act == "notify":
+                    ok = app.notifier.set_enabled(body.get("enabled") is True)
+                    msg = "" if ok else "Mallow couldn't save this choice, so it lasts only until he closes."
                 else:
                     ok, msg = False, "unknown action"
-                return self._send(200, {"ok": ok, "message": msg, **settings_state()})
+                return self._send(200, {"ok": ok, "message": msg, **settings_state(app)})
+            if path == "/api/view":
+                sel = body.get("selected")
+                app.notifier.view(sel[:80] if isinstance(sel, str) else None, body.get("foreground") is True)
+                return self._send(200, {"ok": True})
             if path == "/api/ack":
                 aid = str(body.get("id", ""))[:40]
                 if aid:
                     app.alerts.dismiss(aid)
                 return self._send(200, {"ok": True})
             if path == "/api/notices/ack":
-                migrate.ack(str(body.get("id", ""))[:60])
-                return self._send(200, {"ok": True})
-            if path == "/api/notify":
-                notify.notify(str(body.get("title", "Mallow"))[:80], str(body.get("body", ""))[:200])
+                app.ack_notice(str(body.get("id", ""))[:60])
                 return self._send(200, {"ok": True})
             if path == "/api/quit":                    # a newer Mallow is taking over
                 self._send(200, {"ok": True})

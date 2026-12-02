@@ -15,6 +15,7 @@ from mallow import server
 from mallow.alerts import AlertBook
 from mallow.history import HistoryIndex
 from mallow.live import Watcher
+from mallow.notify import Notifier
 from mallow.plugin_state import PluginReports
 from mallow.server import App, make_handler
 
@@ -135,6 +136,37 @@ class Server(Sandbox):
         self.req("POST", "/api/settings", {"action": "switch", "id": "suggestions", "enabled": "false"})
         sw = self.req("GET", "/api/settings")[1]["switches"]
         self.assertFalse(next(s for s in sw if s["id"] == "suggestions")["on"])
+
+    def test_the_page_says_what_it_shows(self):
+        self.assertEqual(self.req("POST", "/api/view", {"selected": "s1", "foreground": True})[0], 200)
+        self.assertEqual((self.app.notifier.selected, self.app.notifier.foreground), ("s1", True))
+        self.req("POST", "/api/view", {"selected": 5, "foreground": "yes"})
+        self.assertEqual((self.app.notifier.selected, self.app.notifier.foreground), (None, False))
+
+    def test_the_notifications_switch(self):
+        self.assertFalse(self.req("GET", "/api/settings")[1]["notify"])
+        code, js, _ = self.req("POST", "/api/settings", {"action": "notify", "enabled": True})
+        self.assertEqual((code, js["ok"], js["notify"]), (200, True, True))
+        self.assertTrue(Notifier().enabled)
+
+    def test_the_page_can_no_longer_ask_for_a_notification(self):
+        self.assertEqual(self.req("POST", "/api/notify", {"title": "x"})[0], 404)
+
+    def test_notices_are_read_once_until_one_is_acknowledged(self):
+        calls = []
+
+        def fake():
+            calls.append(1)
+            return [{"id": "trims-removal-1", "text": "hi"}]
+
+        with mock.patch.object(server.migrate, "notices", side_effect=fake),                 mock.patch.object(server.migrate, "ack") as ack:
+            self.assertEqual(self.req("GET", "/api/live")[1]["notices"], [{"id": "trims-removal-1", "text": "hi"}])
+            self.req("GET", "/api/live")
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(self.req("POST", "/api/notices/ack", {"id": "trims-removal-1"})[0], 200)
+            ack.assert_called_once_with("trims-removal-1")
+            self.req("GET", "/api/live")
+            self.assertEqual(len(calls), 2)
 
 
 class SlowClients(Sandbox):

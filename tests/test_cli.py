@@ -45,6 +45,13 @@ class Ports(unittest.TestCase):
         self.assertIsNone(a.root)
 
 
+class Wiring(Sandbox):
+    def test_the_notifier_hears_the_watcher(self):
+        app = cli.build_app(self.projects, 0)
+        self.assertIn(app.notifier.handle, app.watcher.listeners)
+        self.assertIs(app.watcher.reports, app.reports)
+
+
 class EndToEnd(Sandbox):
     def test_starts_serves_cleans_up_and_quits(self):
         port = free_tcp_port()

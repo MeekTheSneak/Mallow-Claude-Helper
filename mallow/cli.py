@@ -16,6 +16,7 @@ from . import APP_VERSION, __version__, migrate, paths, shortcuts, window
 from .alerts import AlertBook
 from .history import HistoryIndex
 from .live import Watcher
+from .notify import Notifier
 from .plugin_state import PluginReports
 from .server import App, make_handler
 
@@ -84,6 +85,15 @@ def write_app_file(port) -> None:
         pass
 
 
+def build_app(root, port):
+    """The live parts wired together: alerts, plugin reports, the watcher (whose state changes reach the
+    notifier), history and the notifier."""
+    alerts, reports, notifier = AlertBook(), PluginReports(), Notifier()
+    watcher = Watcher(root, alerts, reports)
+    watcher.listeners.append(notifier.handle)
+    return App(watcher, HistoryIndex(root), reports, alerts, port, notifier)
+
+
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(prog="mallow", description="Mallow: mission control for Claude Code sessions.")
     ap.add_argument("--root", type=Path, default=None, help="transcripts folder (default ~/.claude/projects)")
@@ -122,10 +132,8 @@ def main(argv=None):
 
     migrate.run()
     root = (args.root or paths.projects_root()).expanduser()
-    alerts, reports = AlertBook(), PluginReports()
-    watcher = Watcher(root, alerts, reports)
-    history = HistoryIndex(root)
-    app = App(watcher, history, reports, alerts, port)
+    app = build_app(root, port)
+    watcher, history = app.watcher, app.history
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app))
     write_app_file(port)
     history.refresh_async(0)
