@@ -13,7 +13,7 @@
 
 Scenarios (spec 13): one, three, eight (one of them known only from its transcript, so "estimated"), needs-ok,
 alerts (eight sessions holding 50 alerts). Mallow runs with HOME and USERPROFILE on a new temporary folder, never
-the real one. The check needs Node.js 18+ and Edge or Chrome; it exits 3 when either is missing."""
+the real one. The check needs Node.js 22+ (for the global WebSocket) and Edge or Chrome; it exits 3 when either is missing."""
 from __future__ import annotations
 
 import argparse
@@ -532,7 +532,7 @@ class Demo:
 def run_check(args):
     node = shutil.which("node")
     if not node:
-        print("The check needs Node.js 18 or newer on PATH.")
+        print("The check needs Node.js 22 or newer on PATH (it uses the global WebSocket).")
         return 3
     out = (args.out or Path(tempfile.mkdtemp(prefix="mallow-shots-"))).resolve()
     out.mkdir(parents=True, exist_ok=True)

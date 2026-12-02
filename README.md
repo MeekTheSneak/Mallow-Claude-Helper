@@ -124,7 +124,7 @@ Claude Code writes each session to a transcript file, and Mallow reads those. Th
 ## Privacy
 
 - Mallow listens on `127.0.0.1` only, so other computers can't reach it.
-- It reads `~/.claude/projects`. It writes to `~/.mallow` (settings, history index, logs, backups), to `~/.claude/settings.json` only when you flip a switch, and to a desktop or Startup shortcut only when you ask.
+- It reads `~/.claude/projects`. It writes to `~/.mallow` (settings, history index, logs, backups), to `~/.claude/settings.json` when you flip a switch and, once, on the first start of 2.0, to remove the old 1.0 trims hook (with a backup in `~/.mallow/backups`), and to a desktop or Startup shortcut only when you ask.
 - Export for Claude copies text to your clipboard or saves a file. Nothing is uploaded.
 - The plugin talks only to the app on 127.0.0.1. There are no model calls and no telemetry.
 
@@ -141,7 +141,7 @@ python tools/make_capture.py
 python tools/build_release.py --out dist
 ```
 
-`demo.py` runs on a temporary home, never your real one. `--check --tabs` needs Node 18+ and Chrome or Edge. `make_capture.py` also needs Pillow. CI runs the Python tests on 3.9 and 3.12 on Windows, macOS and Linux, the JS tests, the browser check on Windows and Linux, a packaging check, and `claude plugin validate` and `claude plugin test`.
+`demo.py` runs on a temporary home, never your real one. `--check --tabs` needs Node 22+ (the global WebSocket) and Chrome or Edge. The pure-module `node --test` suite is run on Node 22 in CI and not checked on older versions. `make_capture.py` also needs Pillow. CI runs the Python tests on 3.12 on Windows, macOS and Linux and on 3.9 on Windows and Linux, the JS tests, the browser check on Windows and Linux, a packaging check, and `claude plugin validate` and `claude plugin test`.
 
 ```
 mallow/             the app (python -m mallow): reads sessions, serves the page

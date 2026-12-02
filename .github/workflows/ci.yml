@@ -21,8 +21,11 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
         python: ["3.9", "3.12"]
-        # If a first run shows that macos-latest (arm64) has no Python 3.9, move that one cell to macos-13:
-        # add `exclude: [{os: macos-latest, python: "3.9"}]` and `include: [{os: macos-13, python: "3.9"}]`.
+        # macos-latest is arm64 and macos-13 (the last Intel image) is retired, so Python 3.9 is not run on macOS.
+        # 3.9 stays covered on Windows and Linux; mallow/ is pure standard library.
+        exclude:
+          - os: macos-latest
+            python: "3.9"
     env:
       PYTHONUTF8: "1"
       MALLOW_SKIP_BROWSER: "1"
@@ -35,13 +38,13 @@ jobs:
         run: python -m unittest discover -s tests
 
   node:
-    name: page tests (Node 20)
+    name: page tests (Node 22)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
       - name: JavaScript tests
         run: node --test "tests/js/*.test.mjs"
 
@@ -80,7 +83,7 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
       - name: Screenshots and height check
         shell: bash
         run: |
@@ -102,7 +105,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
       - name: Install Claude Code
         run: npm install -g @anthropic-ai/claude-code@2.1.322
       - name: Validate and test the plugin on an empty home

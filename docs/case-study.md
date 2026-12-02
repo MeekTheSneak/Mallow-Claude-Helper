@@ -14,7 +14,7 @@ Version 1.0 started in October 2026 as a hamster companion. Version 2.0 is a reb
 
 ## The problem, measured
 
-I audited my own tool first. On 2026-12-01, on my machine (1,420 transcript files, 13 GB), I measured this:
+I audited my own tool first. On 2026-12-01, on my machine (1,420 transcript files, 13 GB, counted for the audit), I measured this:
 
 | Problem | Measurement |
 | --- | --- |
@@ -147,7 +147,7 @@ The stack is the Python standard library for the app, a plain JS page, a TypeScr
 
 | What | Before (1.0) | After (2.0) |
 | --- | --- | --- |
-| History, first load | 39 s, page waits | 66.4 s cold build of 1,488 files, once, with progress shown and the index saved as it goes |
+| History, first load | 39 s, page waits | 66.4 s cold build of 1,488 files (counted at the phase 4 build; the audit counted 1,420), once, with progress shown and the index saved as it goes |
 | History, next start | 39 s again | 1.0 s from launch (phase 1 measurement) |
 | Usage helpers request | 32 s, about every minute while Claude works | gone |
 | Alerts on screen | 50 stacked | none stacked; at most 3 per live session, cleared after 12 h |
@@ -155,7 +155,7 @@ The stack is the Python standard library for the app, a plain JS page, a TypeScr
 | Report size | 2.0 MB | summary 2.7 KB, then pages on demand (fixture of 15 sessions) |
 | Automated tests | 10 Python, 6 plugin | 314 Python (6 skipped), 46 JS, 61 plugin, plus the browser check |
 | Cold-build memory | 451 MB (phase 1) | 117 MB |
-| Warm refresh | not measured | 0.1 s |
+| Warm refresh | not measured | 0.1 s (library call with nothing changed and no live writes; an earlier run took 14.5 s; the app path was not measured) |
 | Bundled Python in the repo tree | 26 MB | removed; the zip carries it instead |
 
 The phase 4 cold build is slower than phase 1's 32.9 s. It saves the index part-way through and frees each session's parsed data as it goes, which is how peak memory fell from 451 MB to 117 MB. I did not measure how much of the extra time that costs.

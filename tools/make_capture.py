@@ -4,7 +4,7 @@ room.png (eight sessions) and history.png (the History tab). Everything runs on 
 
     python tools/make_capture.py [--out docs/img] [--seconds 10] [--no-gif] [--colors 128]
 
-Needs Node 18+ and Edge or Chrome (exit 3 with a message when missing, like demo.py --check) and, for the GIF
+Needs Node 22+ (global WebSocket) and Edge or Chrome (exit 3 with a message when missing, like demo.py --check) and, for the GIF
 only, Pillow (pip install pillow). Pillow is imported only when a GIF is built; nothing else here needs it.
 """
 import argparse
@@ -85,7 +85,7 @@ def build_gif(frames, out, fps=8, colors=128, max_bytes=3_500_000):
 
 def _check_tools(browser):
     if not shutil.which("node"):
-        print("make_capture needs Node.js 18 or newer on PATH.")
+        print("make_capture needs Node.js 22 or newer (it uses the global WebSocket) on PATH.")
         raise SystemExit(3)
     return browser
 

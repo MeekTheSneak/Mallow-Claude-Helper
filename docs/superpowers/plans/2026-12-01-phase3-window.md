@@ -6,7 +6,7 @@
 
 **Architecture:** The backend gains a `firstSeen` time per record, state-change events (used by a new `Notifier` in `notify.py` and by the page), `POST /api/view` (the page says which session is selected and whether the window is in front) and a notifications switch saved in `~/.mallow/settings.json`. The page becomes plain ES modules under `mallow/web/js/`: pure modules (`logic.js`, `furs.js`, `layout.js`) hold every rule and are unit-tested with Node's built-in runner; DOM modules (`room.js`, `sessions.js`, `history.js`, `settings.js`, `main.js`) only draw. `tools/demo.py` runs Mallow on a temporary home folder with fake plugin reports, and `tools/page_check.mjs` drives headless Edge over the DevTools protocol for screenshots and the height check.
 
-**Tech Stack:** Python 3.9+ standard library (`mallow/`); plain JavaScript ES modules, no build step, no packages; Node 18+ `node --test` for the pure modules (Node 24.14.1 here); headless Microsoft Edge (or Chrome) driven by `tools/page_check.mjs` with Node's own `fetch` and `WebSocket`.
+**Tech Stack:** Python 3.9+ standard library (`mallow/`); plain JavaScript ES modules, no build step, no packages; Node 22+ `node --test` (the global WebSocket is what needs 22; older versions are not checked) for the pure modules (Node 24.14.1 here); headless Microsoft Edge (or Chrome) driven by `tools/page_check.mjs` with Node's own `fetch` and `WebSocket`.
 
 **Spec:** `docs/superpowers/specs/2026-12-01-mallow-overhaul-design.md` (sections 1, 3, 4, 6.1 to 6.4, 10, 13, 14 phase 3) and the "Phase 3" section of `docs/superpowers/phase1-followups.md`. Phase 4 (History and Settings redesign) is out of scope: this phase moves that content under the tabs unchanged apart from the fixes named below.
 
@@ -2074,7 +2074,7 @@ Create `tools/demo.py`:
 
 Scenarios (spec 13): one, three, eight (one of them known only from its transcript, so "estimated"), needs-ok,
 alerts (eight sessions holding 50 alerts). Mallow runs with HOME and USERPROFILE on a new temporary folder, never
-the real one. The check needs Node.js 18+ and Edge or Chrome; it exits 3 when either is missing."""
+the real one. The check needs Node.js 22+ and Edge or Chrome; it exits 3 when either is missing."""
 from __future__ import annotations
 
 import argparse
@@ -2319,7 +2319,7 @@ class Demo:
 def run_check(args):
     node = shutil.which("node")
     if not node:
-        print("The check needs Node.js 18 or newer on PATH.")
+        print("The check needs Node.js 22 or newer on PATH.")
         return 3
     out = (args.out or Path(tempfile.mkdtemp(prefix="mallow-shots-"))).resolve()
     out.mkdir(parents=True, exist_ok=True)

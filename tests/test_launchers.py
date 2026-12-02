@@ -45,6 +45,27 @@ class Launchers(unittest.TestCase):
                 self.assertIn("none was found", r.stdout + r.stderr, bat.name)
                 self.assertEqual(r.returncode, 1, bat.name)
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows launcher")
+    def test_desktop_bat_survives_parentheses_in_the_folder_path(self):
+        # Runs a copy against a stub package, so no real shortcut is made.
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "Program Files (x86)", "Mallow (1)")
+            os.makedirs(os.path.join(folder, "mallow"))
+            with open(os.path.join(folder, "mallow", "__init__.py"), "w") as f:
+                f.write("")
+            with open(os.path.join(folder, "mallow", "__main__.py"), "w") as f:
+                f.write("import sys\nprint('STUB RAN', sys.argv[1:])\n")
+            bat = os.path.join(folder, DESK_BAT.name)
+            with open(DESK_BAT, "rb") as src, open(bat, "wb") as dst:
+                dst.write(src.read())
+            env = dict(os.environ, MALLOW_NO_PAUSE="1", USERPROFILE=tmp, TEMP=tmp, TMP=tmp)
+            r = subprocess.run(["cmd", "/c", bat], env=env, capture_output=True, text=True, timeout=60,
+                               stdin=subprocess.DEVNULL)
+            out = r.stdout + r.stderr
+            self.assertNotIn("unexpected", out)
+            self.assertIn("STUB RAN ['--add-to-desktop']", out)
+            self.assertEqual(r.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
