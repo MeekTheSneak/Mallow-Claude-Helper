@@ -5,6 +5,11 @@
   python tools/demo.py three --seconds 60 stop by itself after a minute
   python tools/demo.py --check            every scenario at 1240x900 and 420x560 in headless Edge or Chrome:
                                           screenshots, then the height check (spec 6.1); exit 1 on a problem
+  python tools/demo.py --check --tabs     also the History and Settings tabs on the "history" and "empty" scenarios
+  python tools/demo.py history --open     15 past sessions over 3 projects, plan-limit samples, a plugin heard 3 hours ago
+  python tools/demo.py empty              nothing at all: the empty History and Settings tabs
+  python tools/demo.py real --root PATH   your own transcripts folder, read only, on a temporary home (no sessions
+                                          are faked; the plan-limit samples and plugin state match "history")
 
 Scenarios (spec 13): one, three, eight (one of them known only from its transcript, so "estimated"), needs-ok,
 alerts (eight sessions holding 50 alerts). Mallow runs with HOME and USERPROFILE on a new temporary folder, never
@@ -13,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import shutil
@@ -53,6 +59,11 @@ ALERT_COUNTS = {"alerts": [20, 12, 6, 4, 3, 2, 2, 1]}
 LIMITS = {"eight": (92, 71)}               # 5-hour and weekly percent; the others use (23, 41)
 EXPECT_ROWS = {"one": 1, "three": 3, "eight": 6, "needs-ok": 3, "alerts": 6}
 CHECK_ORDER = ["one", "three", "eight", "needs-ok", "alerts"]
+TAB_SCENARIOS = ["history", "empty"]       # the History and Settings tabs; kept apart from SCENARIOS (the Live tab)
+TABS = ["history", "settings"]
+UNPRICED_MODEL = "claude-3-5-haiku-20241022"
+FORBIDDEN_WORDS = ["units", "Thrift", "Wasted", "you paid", "—"]
+INSTALL_LINE = "/plugin install mallow --marketplace MeekTheSneak/Mallow-Claude-Helper"
 ALERT_TEXT = [
     ("stuck", "Claude keeps hitting the same error",
      "The same step failed 3 times in a row (run npm test). If Claude isn't getting closer, press Esc and point it "
@@ -131,6 +142,254 @@ def write_transcripts(home, name, now):
         path.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
 
 
+_UIDS = itertools.count(1)
+
+
+class _Tx:
+    """Transcript lines for one session, built the way Claude Code writes them. Times are seconds from the start;
+    lines() puts the last record at end_ts."""
+
+    def __init__(self, sid, cwd, model, sidechain=False):
+        self.sid, self.cwd, self.model, self.sidechain = sid, cwd, model, sidechain
+        self.t = 0.0
+        self.recs = []
+        self.n = 0
+        self.uid = next(_UIDS)               # ids stay unique across a session's main file and its subagent files
+
+    def _add(self, typ, **kw):
+        rec = {"type": typ, "sessionId": self.sid, "cwd": self.cwd, "_t": self.t}
+        if self.sidechain:
+            rec["isSidechain"] = True
+        rec.update(kw)
+        self.recs.append(rec)
+
+    def wait(self, seconds):
+        self.t += seconds
+
+    def prompt(self, text):
+        self.t += 5
+        self._add("user", message={"role": "user", "content": text})
+
+    def compact(self):
+        self.t += 5
+        self._add("system", subtype="compact_boundary")
+
+    def call(self, inp=5, cw=800, cr=20000, out=200, cw1h=0, model=None, tool=None, result_tokens=0, text="ok"):
+        """One model call; with tool = (name, input) it also writes the tool result, result_tokens tokens long."""
+        self.n += 1
+        self.t += 5
+        usage = {"input_tokens": inp, "cache_creation_input_tokens": cw + cw1h, "cache_read_input_tokens": cr,
+                 "output_tokens": out,
+                 "cache_creation": {"ephemeral_5m_input_tokens": cw, "ephemeral_1h_input_tokens": cw1h}}
+        tid = f"toolu_{self.sid}_{self.uid}_{self.n}"
+        block = ({"type": "tool_use", "id": tid, "name": tool[0], "input": tool[1]} if tool
+                 else {"type": "text", "text": text})
+        self._add("assistant", requestId=f"r-{self.sid}-{self.uid}-{self.n}", message={
+            "id": f"m-{self.sid}-{self.uid}-{self.n}", "model": model or self.model,
+            "stop_reason": "tool_use" if tool else "end_turn", "usage": usage, "content": [block]})
+        if tool:
+            self.t += 3
+            body = "x" * (result_tokens * 4) if result_tokens else "done"
+            self._add("user", message={"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tid, "content": body, "is_error": False}]})
+
+    def lines(self, end_ts):
+        base = end_ts - self.t
+        out = []
+        for rec in self.recs:
+            rec = dict(rec)
+            rec["timestamp"] = _iso(base + rec.pop("_t"))
+            out.append(json.dumps(rec) + "\n")
+        return "".join(out)
+
+
+def _turns(tx, n, **kw):
+    for k in range(n):
+        tx.prompt(f"Next step {k + 1}")
+        tx.call(**kw)
+
+
+def _write_session(home, project, tx, end_days, now, subs=()):
+    """Write a session that ended end_days days before now; subs are subagent _Tx objects."""
+    end_ts = now - end_days * 86400
+    folder = home / ".claude" / "projects" / f"C--work-{project}"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{tx.sid}.jsonl").write_text(tx.lines(end_ts), encoding="utf-8")
+    for i, sub in enumerate(subs):
+        d = folder / tx.sid / "subagents"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"agent-{i + 1}.jsonl").write_text(sub.lines(end_ts - 30), encoding="utf-8")
+
+
+OPUS, FABLE, SONNET, SONNET5, HAIKU5, HAIKU35 = ("claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-4-6",
+                                                  "claude-sonnet-5-5", "claude-haiku-5-5", UNPRICED_MODEL)
+
+
+def history_fixture(home, now):
+    """15 past sessions over 3 projects, ending 1 to 85 days before now, written under home/.claude/projects.
+    Each project has a session in the last 30 days, so the default range shows all 3 projects, 5 findings and the
+    model that has no price."""
+    def tx(project, n, model):
+        return _Tx(f"h{n:02d}-{project}", f"C:/work/{project}", model)
+
+    W = _write_session
+    # clip-hunter: 6 sessions
+    t = tx("clip-hunter", 1, OPUS)                    # heavy start: 45,000 tokens before the first reply
+    t.prompt("Retry the VOD download when Twitch drops it")
+    t.call(cw=45000, cr=0)
+    _turns(t, 5, cr=45000, cw=600)
+    W(home, "clip-hunter", t, 1, now)
+    t = tx("clip-hunter", 2, SONNET)                  # a 12 minute break, then 40,000 tokens cached again
+    t.prompt("Cut the highlight reel")
+    _turns(t, 3)
+    t.wait(12 * 60)
+    t.prompt("Back again")
+    t.call(cw=40000, cr=0)
+    _turns(t, 2)
+    W(home, "clip-hunter", t, 3, now)
+    t = tx("clip-hunter", 3, OPUS)                    # a 30,000-token Bash result carried forward
+    t.prompt("Why does the build fail?")
+    t.call(tool=("Bash", {"command": "npm run build 2>&1"}), result_tokens=30000)
+    _turns(t, 6)
+    W(home, "clip-hunter", t, 6, now)
+    t = tx("clip-hunter", 4, OPUS)                    # one file read 4 times, never edited
+    t.prompt("Check the config loader")
+    for _ in range(4):
+        t.call(tool=("Read", {"file_path": "C:/work/clip-hunter/src/config.py"}))
+    _turns(t, 2)
+    W(home, "clip-hunter", t, 12, now)
+    t = tx("clip-hunter", 5, SONNET5)                 # a Sonnet 5.5 session
+    t.prompt("Add a --dry-run flag")
+    _turns(t, 5, cr=25000)
+    W(home, "clip-hunter", t, 40, now)
+    t = tx("clip-hunter", 6, HAIKU5)                  # Haiku 5.5 with prompts over 100,000 tokens
+    t.prompt("Summarise the chat log")
+    _turns(t, 4, cw=500, cr=120000, out=400)
+    W(home, "clip-hunter", t, 70, now)
+
+    # portfolio-site: 5 sessions on Opus 5.5 and Fable 5.2
+    t = tx("portfolio-site", 1, FABLE)                # 2 compactions, and a big result
+    t.prompt("Swap the hero for the 3D banner")
+    _turns(t, 3)
+    t.compact()
+    t.call(tool=("Bash", {"command": "npm run lint"}), result_tokens=12000)
+    _turns(t, 3)
+    t.compact()
+    _turns(t, 3)
+    W(home, "portfolio-site", t, 2, now)
+    t = tx("portfolio-site", 2, OPUS)                 # mostly subagents
+    t.prompt("Audit every page for accessibility")
+    _turns(t, 2)
+    subs = []
+    for k in range(2):
+        sub = _Tx(t.sid, t.cwd, OPUS, sidechain=True)
+        for j in range(8):
+            sub.call(cw=2000, cr=60000, out=900, tool=("Grep", {"pattern": f"alt-{k}-{j}"}))
+        subs.append(sub)
+    W(home, "portfolio-site", t, 9, now, subs)
+    t = tx("portfolio-site", 3, OPUS)                 # heavy start
+    t.prompt("Fix the nav on mobile")
+    t.call(cw=32000, cr=0)
+    _turns(t, 4, cr=32000)
+    W(home, "portfolio-site", t, 20, now)
+    t = tx("portfolio-site", 4, FABLE)
+    t.prompt("Write the case study intro")
+    _turns(t, 4, cr=25000)
+    W(home, "portfolio-site", t, 55, now)
+    t = tx("portfolio-site", 5, OPUS)
+    t.prompt("Pick the fonts")
+    _turns(t, 3)
+    W(home, "portfolio-site", t, 85, now)
+
+    # old-experiments: 3 sessions on a model with no price, and one mixed
+    t = tx("old-experiments", 1, HAIKU35)
+    t.prompt("Try the tokenizer idea")
+    _turns(t, 4)
+    W(home, "old-experiments", t, 5, now)
+    t = tx("old-experiments", 2, HAIKU35)
+    t.prompt("Port the notebook")
+    for _ in range(3):
+        t.call(tool=("Read", {"file_path": "C:/work/old-experiments/notes.md"}))
+    _turns(t, 2)
+    W(home, "old-experiments", t, 18, now)
+    t = tx("old-experiments", 3, OPUS)                # a priced start, then the unpriced model
+    t.prompt("Compare the two approaches")
+    t.call(cw=31000, cr=0)
+    _turns(t, 4, model=HAIKU35)
+    W(home, "old-experiments", t, 28, now)
+    t = tx("old-experiments", 4, HAIKU35)
+    t.prompt("Scratch the old idea")
+    _turns(t, 3)
+    W(home, "old-experiments", t, 62, now)
+
+
+def history_extras(home, now):
+    """The plan-limit samples (every 30 minutes for 45 days, a 6 day gap in the middle) and a plugin heard 3 hours ago."""
+    state = home / ".mallow"
+    state.mkdir(parents=True, exist_ok=True)
+    lines = []
+    for t in range(int(now) - 45 * 86400, int(now), 1800):
+        if 20 <= (now - t) / 86400 < 26:
+            continue
+        day, hour = int(t // 86400), (t % 86400) / 3600
+        five = max(0.0, 1 - abs(hour - 14) / 8) * (35 + (day * 17) % 60)
+        week = 10 + ((day % 7) + 1) * 12 + (hour / 24) * 6
+        for kind, pct in (("five_hour", five), ("seven_day", week)):
+            lines.append(json.dumps({"t": t, "kind": kind, "pct": round(min(100.0, pct), 1),
+                                     "resets": _iso(t + (5 * 3600 if kind == "five_hour" else 3 * 86400))}))
+    (state / "limits.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (state / "plugin.json").write_text(json.dumps({"firstSeen": now - 10 * 86400, "lastSeen": now - 3 * 3600}),
+                                       encoding="utf-8")
+
+
+def check_tab_measures(rows):
+    """Problems (strings) in page_check's tab measurements. A row has name (the scenario), tab, theme, vw, vh, docW,
+    tabReady, tabText and counts {findings, projects, sessionRows, chartPoints, chartEmpty, pluginState, trimsRetry}."""
+    bad = []
+    for m in rows:
+        where = f"{m['name']} {m['tab']} {m['theme']} {m['vw']}x{m['vh']}"
+        c, text = m.get("counts") or {}, m.get("tabText") or ""
+        if not m.get("tabReady"):
+            bad.append(f"{where}: tabReady is false (the {m['tab']} tab never got ready)")
+        if m["docW"] > m["vw"] + 1:
+            bad.append(f"{where}: docW {m['docW']} is wider than the window (sideways scroll)")
+        if m["tab"] == "history" and m["name"] == "history":
+            if c.get("findings") != 5:
+                bad.append(f"{where}: findings is {c.get('findings')}, expected 5")
+            if c.get("projects") != 3:
+                bad.append(f"{where}: projects is {c.get('projects')}, expected 3")
+            if not (c.get("sessionRows") or 0) >= 1:
+                bad.append(f"{where}: sessionRows is {c.get('sessionRows')}, expected at least 1")
+            if not (c.get("chartPoints") or 0) > 0:
+                bad.append(f"{where}: chartPoints is {c.get('chartPoints')}, expected more than 0")
+            for need in ("API-equivalent cost", "$", UNPRICED_MODEL):
+                if need not in text:
+                    bad.append(f"{where}: the text lacks {need!r}")
+            for word in FORBIDDEN_WORDS:
+                if word in text:
+                    bad.append(f"{where}: the text contains the forbidden {word!r}")
+        elif m["tab"] == "history" and m["name"] == "empty":
+            if "No Claude Code sessions yet" not in text:
+                bad.append(f"{where}: the text lacks 'No Claude Code sessions yet'")
+            if not c.get("chartEmpty"):
+                bad.append(f"{where}: chartEmpty is false, expected the empty chart note")
+            if c.get("findings") != 0:
+                bad.append(f"{where}: findings is {c.get('findings')}, expected 0")
+        elif m["tab"] == "settings" and m["name"] == "history":
+            if c.get("pluginState") != "installed":
+                bad.append(f"{where}: pluginState is {c.get('pluginState')!r}, expected 'installed'")
+            if "Last heard" not in text:
+                bad.append(f"{where}: the text lacks 'Last heard'")
+            if c.get("trimsRetry"):
+                bad.append(f"{where}: trimsRetry is shown, expected it hidden")
+        elif m["tab"] == "settings" and m["name"] == "empty":
+            if c.get("pluginState") != "missing":
+                bad.append(f"{where}: pluginState is {c.get('pluginState')!r}, expected 'missing'")
+            if INSTALL_LINE not in text:
+                bad.append(f"{where}: the text lacks the install line")
+    return bad
+
+
 def check_measures(rows):
     """Problems (strings) in page_check's measurements; [] when the Live tab keeps its shape (spec 6.1)."""
     bad = []
@@ -187,11 +446,27 @@ def wait_for_ping(port, seconds):
     raise RuntimeError(f"Mallow did not start on port {port}")
 
 
+def prepare_home(home, scenario, now):
+    """Everything a scenario puts in the temporary home before Mallow starts ("empty" and "real" fake no sessions)."""
+    (home / ".claude" / "projects").mkdir(parents=True, exist_ok=True)
+    alerts = scenario_alerts(scenario, now)
+    if alerts:
+        (home / ".mallow").mkdir(exist_ok=True)
+        (home / ".mallow" / "state.json").write_text(json.dumps({"alerts": alerts}), encoding="utf-8")
+    if scenario == "history":
+        history_fixture(home, now)
+    if scenario in ("history", "real"):
+        history_extras(home, now)
+    if scenario in SCENARIOS:
+        write_transcripts(home, scenario, now)
+
+
 class Demo:
     """One scenario: a temporary home, Mallow on a free port, and the plugin reports repeated every 10 s."""
 
-    def __init__(self, scenario):
+    def __init__(self, scenario, root=None):
         self.scenario = scenario
+        self.root = Path(root).resolve() if root else None      # "real": the owner's transcripts folder, read only
         self.home = Path(tempfile.mkdtemp(prefix="mallow-demo-"))
         self.port = free_port()
         self.url = f"http://127.0.0.1:{self.port}/"
@@ -204,28 +479,28 @@ class Demo:
         if self.home.resolve() == Path.home().resolve():
             raise RuntimeError("refusing to run Mallow on the real home folder")
         now = time.time()
-        (self.home / ".claude" / "projects").mkdir(parents=True)
-        alerts = scenario_alerts(self.scenario, now)
-        if alerts:
-            (self.home / ".mallow").mkdir()
-            (self.home / ".mallow" / "state.json").write_text(json.dumps({"alerts": alerts}), encoding="utf-8")
-        write_transcripts(self.home, self.scenario, now)
+        prepare_home(self.home, self.scenario, now)
         env = {**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home)}
         env.pop("CLAUDE_CONFIG_DIR", None)
         self.log = open(self.home / "demo.log", "w", encoding="utf-8")
-        self.proc = subprocess.Popen([sys.executable, "-m", "mallow", "--no-open", "--stay", "--port", str(self.port)],
-                                     cwd=ROOT, env=env, stdout=self.log, stderr=subprocess.STDOUT)
+        cmd = [sys.executable, "-m", "mallow", "--no-open", "--stay", "--port", str(self.port)]
+        if self.root:
+            cmd += ["--root", str(self.root)]
+        self.proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=self.log, stderr=subprocess.STDOUT)
         try:
             wait_for_ping(self.port, 20)
             self.post_all()
         except Exception:
             self.__exit__(None, None, None)
             raise
-        threading.Thread(target=self._beat, daemon=True).start()
+        if self.scenario in SCENARIOS:       # the tab scenarios post nothing: the plugin was last heard 3 hours ago
+            threading.Thread(target=self._beat, daemon=True).start()
         time.sleep(2.0)                    # two watcher scans: transcripts read, states recorded
         return self
 
     def post_all(self):
+        if self.scenario not in SCENARIOS:
+            return
         for rep in scenario_reports(self.scenario, self.start_ms, time.time() * 1000):
             post(self.port, rep)
 
@@ -287,12 +562,58 @@ def run_check(args):
     for b in bad:
         print("FAIL", b)
     print("height check: " + ("passed" if not bad else f"{len(bad)} problem(s)"))
+    if args.tabs:
+        code, tab_bad = run_tab_check(args, node, out)
+        if code:
+            return code
+        bad += tab_bad
     return 1 if bad else 0
+
+
+def run_tab_check(args, node, out):
+    """History and Settings on the "history" and "empty" scenarios. Returns (exit code, problems)."""
+    rows = []
+    for name in TAB_SCENARIOS:
+        for tab in TABS:
+            themes = ["day", "night"] if (tab == "history" and name == "history") else ["day"]
+            with Demo(name) as d:
+                cmd = [node, str(ROOT / "tools" / "page_check.mjs"), "--url", d.url, "--out", str(out),
+                       "--name", f"{name}-{tab}", "--tab", tab, "--sizes", "1240x900,420x560",
+                       "--themes", ",".join(themes)]
+                if args.browser:
+                    cmd += ["--browser", args.browser]
+                r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240)
+            if r.returncode == 3:
+                print(r.stderr.strip() or "No Edge or Chrome found.")
+                return 3, []
+            if r.stdout or r.stderr:
+                for line in (r.stdout + r.stderr).splitlines():
+                    if line.startswith("FAIL"):
+                        print(line)
+            if r.returncode != 0:
+                print(f"page_check failed on '{name} {tab}':\n{r.stdout}\n{r.stderr}")
+                return 2, []
+            for line in r.stdout.splitlines():
+                if line.startswith("{"):
+                    m = json.loads(line)
+                    m["name"] = name
+                    rows.append(m)
+    for m in rows:
+        c = m.get("counts") or {}
+        print(f"{m['name']:8} {m['tab']:9} {m['theme']:6} {m['vw']}x{m['vh']}  ready {m.get('tabReady')}  {json.dumps(c)}")
+    bad = check_tab_measures(rows)
+    for b in bad:
+        print("FAIL", b)
+    print("tab check: " + ("passed" if not bad else f"{len(bad)} problem(s)"))
+    return 0, bad
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Mallow with fake sessions on a temporary home folder.")
-    ap.add_argument("scenario", nargs="?", default="three", choices=sorted(SCENARIOS))
+    ap.add_argument("scenario", nargs="?", default="three", choices=sorted(SCENARIOS) + TAB_SCENARIOS + ["real"])
+    ap.add_argument("--root", type=Path, default=None,
+                    help="real: the transcripts folder to read (read only; HOME is a temporary folder)")
+    ap.add_argument("--tabs", action="store_true", help="with --check: also the History and Settings tabs")
     ap.add_argument("--open", action="store_true", help="open the page in your browser")
     ap.add_argument("--seconds", type=float, default=0, help="stop after this many seconds")
     ap.add_argument("--check", action="store_true", help="screenshots and the height check for every scenario")
@@ -302,9 +623,13 @@ def main(argv=None):
     ap.add_argument("--browser", default=None, help="path to Edge or Chrome")
     ap.add_argument("--eval", dest="eval_file", default=None, help="a script to run in the page (design checks)")
     args = ap.parse_args(argv)
+    if args.scenario == "real" and not args.root:
+        ap.error("real needs --root PATH, the transcripts folder to read (for example ~/.claude/projects)")
+    if args.scenario == "real" and not args.root.is_dir():
+        ap.error(f"--root {args.root} is not a folder")
     if args.check:
         return run_check(args)
-    with Demo(args.scenario) as d:
+    with Demo(args.scenario, args.root if args.scenario == "real" else None) as d:
         print(f"Mallow demo '{args.scenario}' at {d.url} (temporary home {d.home}). Ctrl+C stops it.", flush=True)
         if args.open:
             webbrowser.open(d.url)

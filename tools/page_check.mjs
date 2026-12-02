@@ -7,7 +7,12 @@
         [--reduced 1]
 
    Prints one JSON line per screenshot. Exit 3: no browser found. Exit 1: the page never got ready.
-   --tab opens that tab before the screenshots (for looking; the Live measurements then read 0).
+   --tab opens that tab before the screenshots (the Live measurements then read 0), waits up to 10 s for
+   html[data-TAB-ready="1"] (exit 1 and "FAIL tab TAB never got ready" otherwise), and adds to each line:
+   tab, tabReady, tabText (the panel's innerText, at most 6000 characters) and counts
+   {findings, projects, sessionRows, chartPoints, chartEmpty, pluginState, trimsRetry}, read from the tabs' DOM
+   contract (#findings .finding, #projects .proj, #sessions .sess-row, #limitChart .pt, #limitEmpty not hidden,
+   #pluginStatus[data-state], #trimsRetry not hidden).
    --reduced 1 emulates prefers-reduced-motion: reduce. */
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -38,6 +43,26 @@ const MEASURE = `(() => {
     more: more && !more.hidden ? more.textContent.trim() : '',
     summary: (document.querySelector('#summaryText') || {}).textContent || '',
     wheelOn: !!document.querySelector('.wheel-spin.on'),
+  };
+})()`;
+
+const tabMeasure = (tab) => `(() => {
+  const shown = (s) => { const e = document.querySelector(s); return !!e && !e.hidden && e.getClientRects().length > 0; };
+  const panel = document.querySelector('#panel-' + ${JSON.stringify(tab)});
+  const status = document.querySelector('#pluginStatus');
+  return {
+    tab: ${JSON.stringify(tab)},
+    tabReady: document.documentElement.dataset[${JSON.stringify(tab + 'Ready')}] === '1',
+    tabText: panel ? panel.innerText.slice(0, 6000) : '',
+    counts: {
+      findings: document.querySelectorAll('#findings .finding').length,
+      projects: document.querySelectorAll('#projects .proj').length,
+      sessionRows: document.querySelectorAll('#sessions .sess-row').length,
+      chartPoints: document.querySelectorAll('#limitChart .pt').length,
+      chartEmpty: shown('#limitEmpty'),
+      pluginState: status ? status.dataset.state || null : null,
+      trimsRetry: shown('#trimsRetry'),
+    },
   };
 })()`;
 
@@ -133,7 +158,17 @@ async function main() {
       if (!(await load())) { console.error('Mallow never got ready (no data-ready="1").'); process.exitCode = 1; return; }
       await cdp.evaluate(`localStorage.setItem('mallow.theme', ${JSON.stringify(JSON.stringify(theme))}); true`);
       if (!(await load())) { console.error('Mallow never got ready after the theme change.'); process.exitCode = 1; return; }
-      if (a.tab) { await cdp.evaluate(`document.getElementById('tab-${a.tab}').click(); true`); await sleep(1500); }
+      if (a.tab) {
+        await cdp.evaluate(`document.getElementById('tab-${a.tab}').click(); true`);
+        const key = `${a.tab}Ready`;
+        if (!(await waitFor(cdp, `document.documentElement.dataset[${JSON.stringify(key)}] === '1'`, 10000))) {
+          console.error(`FAIL tab ${a.tab} never got ready`);
+          console.error(`page errors: ${cdp.errors.slice(-5).join(' | ') || 'none'}`);
+          process.exitCode = 1;
+          return;
+        }
+        await sleep(500);
+      }
       for (const [w, h] of sizes) {
         await cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
         await sleep(w === sizes[0][0] && h === sizes[0][1] ? 1500 : 300);       // the first size: let big images decode
@@ -145,10 +180,11 @@ async function main() {
           await sleep(300);
         }
         const m = await cdp.evaluate(MEASURE);        // after --eval, so a script that expands a row is measured
+        const tabRow = a.tab ? await cdp.evaluate(tabMeasure(a.tab)) : {};
         const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
         const file = join(a.out, `${a.name}-${theme}-${w}x${h}.png`);
         writeFileSync(file, Buffer.from(shot.data, 'base64'));
-        console.log(JSON.stringify({ name: a.name, theme, ...m, settled, checks, file }));
+        console.log(JSON.stringify({ name: a.name, theme, ...m, settled, checks, ...tabRow, file }));
       }
     }
   } finally {
