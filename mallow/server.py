@@ -161,6 +161,8 @@ def make_handler(app):
             path = urlsplit(self.path).path
             if path not in NOT_PAGE:
                 app.last_request = time.time()
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                return self._send(415, {"ok": False, "error": "send JSON"})
             body, code = self._body(MAX_BODY)
             if body is None:
                 return self._send(code, {"ok": False, "error": "too large" if code == 413 else "not a JSON object"})

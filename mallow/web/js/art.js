@@ -9,8 +9,13 @@ export async function loadSprites() {
   const r = await fetch('sprites/sprites.json');
   if (!r.ok) throw new Error(`sprites.json: ${r.status}`);
   SPR = await r.json();
-  // warm the image cache so the first pose changes don't flash
-  for (const name of Object.keys(SPR)) if (!name.startsWith('room-')) { const i = new Image(); i.src = `sprites/${name}.png`; }
+  // wait for the pictures so "ready" means they can be painted; a missing file or a slow disk cannot hold the page past 5 s
+  const loads = Object.keys(SPR).filter((n) => !n.startsWith('room-')).map((name) => new Promise((done) => {
+    const i = new Image();
+    i.onload = i.onerror = () => done();
+    i.src = `sprites/${name}.png`;
+  }));
+  await Promise.race([Promise.all(loads), new Promise((done) => setTimeout(done, 5000))]);
 }
 
 /* world height (scene units) of each kind of character, measured on a reference pose */

@@ -13,7 +13,7 @@ import { Settings } from './settings.js';
 const $ = (s) => document.querySelector(s);
 const html = document.documentElement;
 const app = { seq: null, offset: 0, connected: false, records: [], limits: [], roomIds: [], furs: new Map(),
-  selected: null, acked: new Set(), dismissed: new Set() };
+  selected: null, picked: null, acked: new Set(), dismissed: new Set() };
 let sessions = null;
 let room = null;
 
@@ -31,8 +31,11 @@ function applyTheme() {
   room.setTheme(t);
 }
 
+/* a click or key on a session: this is the person's pick, and it stays while that session lives */
 function select(id) {
-  if (!id || id === app.selected) return;
+  if (!id) return;
+  if (id === app.picked && id === app.selected) return;
+  app.picked = id;
   app.selected = id;
   room.setSelected(id);
   sessions.render(view());
@@ -93,24 +96,33 @@ function onLive(data) {
   app.roomIds = pickRoom(app.records);
   const inRoom = app.roomIds.map((id) => app.records.find((r) => r.id === id));
   app.furs = assignFurs(app.furs, inRoom);
-  const was = app.selected;
-  app.selected = defaultSelection(app.records, app.selected);
+  const picked = app.picked;
+  if (app.picked && !app.records.some((r) => r.id === app.picked)) app.picked = null;
+  app.selected = defaultSelection(app.records, app.picked);   // follows need until the person picks one
   room.update(inRoom, app.furs);
   room.setSelected(app.selected);
   sessions.render(view());
   if (!first) for (const ev of data.events || []) handleEvent(ev);
   renderNotice(data.notices || []);
-  if (app.selected !== was) sendView();
+  if (picked !== app.picked) sendView();                       // a picked session that ended stops counting as seen
 }
 
 async function poll() {
+  let data;
   try {
-    onLive(await api.getLive(app.seq ?? 0));
-    html.dataset.ready = '1';
+    data = await api.getLive(app.seq ?? 0);
   } catch (e) {
     console.error(e);
     app.connected = false;
     sessions.render(view());
+    return;
+  }
+  try {
+    onLive(data);
+    html.dataset.ready = '1';
+  } catch (e) {                                  // the app answered; the page failed drawing it
+    console.error(e);
+    $('#summaryText').textContent = 'Mallow could not draw this update. Reload the window to try again.';
   }
 }
 async function loop() { await poll(); setTimeout(loop, 1000); }        // one request at a time
@@ -119,10 +131,10 @@ async function loop() { await poll(); setTimeout(loop, 1000); }        // one re
 let viewKey = '';
 const inFront = () => document.visibilityState === 'visible' && document.hasFocus();
 function sendView(force = false) {
-  const key = `${app.selected}|${inFront()}`;
+  const key = `${app.picked}|${inFront()}`;   // only the person's pick counts as seen; the default does not
   if (!force && key === viewKey) return;
   viewKey = key;
-  api.sendView(app.selected, inFront()).catch(() => { viewKey = ''; });
+  api.sendView(app.picked, inFront()).catch(() => { viewKey = ''; });
 }
 addEventListener('focus', () => sendView());
 addEventListener('blur', () => sendView());

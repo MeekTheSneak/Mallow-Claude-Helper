@@ -82,6 +82,12 @@ class Server(Sandbox):
         self.assertEqual(self.req("POST", "/api/ack", {"id": "x"}, headers={"X-Mallow": "0"})[0], 403)
         self.assertEqual(self.req("GET", "/api/harness")[0], 404)
 
+    def test_posts_must_be_json(self):
+        for ctype in ("text/plain", "application/x-www-form-urlencoded"):
+            self.assertEqual(self.req("POST", "/api/view", b'{"selected": "a", "foreground": true}',
+                                      headers={"Content-Type": ctype})[0], 415, ctype)
+        self.assertEqual(self.req("POST", "/api/view", b"{}", headers={"Content-Type": "application/json; charset=utf-8"})[0], 200)
+
     def test_plugin_reports(self):
         body = {"v": 1, "session": "s1", "state": "needs_ok", "waitReason": "Bash wants approval", "cwd": "/w"}
         code, js, _ = self.req("POST", "/api/plugin/state", body)

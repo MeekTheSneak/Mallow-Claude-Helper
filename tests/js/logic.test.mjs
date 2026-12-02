@@ -53,6 +53,15 @@ test('the selection stays while its session lives, else goes to the one that nee
   assert.equal(defaultSelection([], 'a'), null);
 });
 
+test('with no pick the selection follows need; a pick holds until its session ends', () => {
+  const before = [rec('a', 'working', 1), rec('b', 'working', 2)];
+  const after = [rec('a', 'working', 1), rec('b', 'needs_ok', 2)];
+  assert.equal(defaultSelection(before, null), 'a');
+  assert.equal(defaultSelection(after, null), 'b');      // an auto-selected 'a' is not held
+  assert.equal(defaultSelection(after, 'a'), 'a');       // a picked 'a' is
+  assert.equal(defaultSelection([after[1]], 'a'), 'b');  // until it ends
+});
+
 test('the summary line names the states in order of urgency', () => {
   assert.equal(summaryText([]), 'No sessions right now');
   assert.equal(summaryText([rec('a', 'working', 1), rec('b', 'working', 2), rec('c', 'needs_ok', 3)]), '1 needs your OK, 2 working');
