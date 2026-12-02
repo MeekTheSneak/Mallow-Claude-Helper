@@ -28,13 +28,13 @@ reading its section here.
 - Done (f2ac9c0): Progress counts only changed files (sibling re-parses uncounted); `building` is false during a direct `refresh()`.
 
 ## Phase 5 (packaging and presentation)
-- `claude_settings.py`: carry POSIX permissions to the temp file and backup (`shutil.copymode`); settings `env` can hold secrets.
+- Done (42d34f2): `claude_settings.py`: carry POSIX permissions to the temp file and backup (`shutil.copymode`); settings `env` can hold secrets.
 - README still says a cold cache makes Mallow hold up a sign.
 
 ## Polish, any time
-- Tests that print expected log lines (`test_malformed.py`, the server 500 test): capture stderr in those tests.
-- `test_claude_settings.py`: the symlink test is inherited by `HookMatching` and runs twice.
-- `claude_settings.is_trims_hook`: an unquoted Mallow folder name with spaces isn't matched (safe: the hook is left in place); treat each exec-form arg as one token.
+- Done (42d34f2): Tests that print expected log lines (`test_malformed.py`, the server 500 test): capture stderr in those tests.
+- Done (42d34f2): `test_claude_settings.py`: the symlink test is inherited by `HookMatching` and runs twice.
+- Done (42d34f2): `claude_settings.is_trims_hook`: an unquoted Mallow folder name with spaces isn't matched (safe: the hook is left in place); treat each exec-form arg as one token.
 
 ## Spec notes: done in the phase 4 docs commit
 - Done: 6.3 now says how the context window is known without the plugin (now: only above 200k, where it must be 1M).
