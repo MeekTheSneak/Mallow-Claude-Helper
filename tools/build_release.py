@@ -46,7 +46,7 @@ clr_loader - MIT
 cffi - MIT
 pycparser - BSD 3-Clause
 bottle - MIT
-proxy_tools - BSD 3-Clause
+proxy_tools - MIT (no license file shipped)
 typing_extensions - Python Software Foundation License
 
 The licenses of the packages are in python\\Lib\\site-packages\\*.dist-info.
@@ -130,6 +130,12 @@ def _version():
     return mallow.__version__
 
 
+def pip_install_args(site_dir):
+    """pip command for the bundled packages. Wheels only, except proxy_tools, which is published as an sdist."""
+    return [sys.executable, "-m", "pip", "install", "--target", str(site_dir),
+            "--only-binary=:all:", "--no-binary=proxy_tools", "--no-compile", f"pywebview=={PYWEBVIEW}"]
+
+
 def build(out_dir, version=None, embed_zip=None, site_dir=None):
     version = version or _version()
     with tempfile.TemporaryDirectory(prefix="mallow-build-") as tmp:
@@ -138,8 +144,7 @@ def build(out_dir, version=None, embed_zip=None, site_dir=None):
             embed_zip = _fetch(PY_EMBED_URL, PY_EMBED_SHA256, tmp / "python-embed.zip")
         if site_dir is None:
             site_dir = tmp / "site"
-            r = subprocess.run([sys.executable, "-m", "pip", "install", "--target", str(site_dir),
-                                "--only-binary=:all:", "--no-compile", f"pywebview=={PYWEBVIEW}"])
+            r = subprocess.run(pip_install_args(site_dir))
             if r.returncode:
                 _fail("pip could not install pywebview")
         root = assemble(tmp / "stage", embed_zip, site_dir, version)

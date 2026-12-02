@@ -1,6 +1,6 @@
 # Mallow 2.0: a measured rebuild, built with AI agents
 
-I build Mallow, a small desktop app for people who run Claude Code. The code in this repository was written by AI agents working under my direction. I was the product owner, the architect and the reviewer.
+I made Mallow, a small desktop app for people who run Claude Code. The code in this repository was written by AI agents working under my direction. I was the product owner, the architect and the reviewer.
 
 ## What Mallow is
 
@@ -75,7 +75,7 @@ flowchart LR
   SRV --> WEB
   WEB --> WIN
   SRV <--> CS
-  CS <-->|"backup first, only when a switch is flipped"| SET
+  CS <-->|"backup first; switches, and the one-time 1.0 cleanup"| SET
 ```
 
 History is built from the transcripts once and saved as an index in `~/.mallow`. The first load reads everything, with progress shown; later starts read only what changed. Dollar figures come from `pricing.py`: API-equivalent dollars from a price table that records its date and source. A model that is not in the table shows no figure at all.
@@ -109,7 +109,7 @@ Claude Code was the engineering team. These are the habits I changed:
 | The agent judges its own work | A separate reviewer per phase, plus a final whole-branch review on the strongest model |
 | Decisions vanish in chat | A ledger file records progress and every judgment call as a "ruling", with its cost if wrong |
 | Test on your real data | Every test and screenshot runs against a temporary home folder |
-| "Looks fine to me" | Headless browser screenshots at 3 sizes and 3 themes; the build fails if the height rule breaks |
+| "Looks fine to me" | Headless browser screenshots at 2 sizes and 3 themes; the build fails if the height rule breaks |
 | Unlimited model spend | Measured about 44 million tokens for phases 1 and 2, then a leaner setup |
 | Merge whatever the AI produces | Stacked branches, one pull request per phase; agents never merge; I review and merge in order |
 
@@ -124,7 +124,7 @@ The cost changed the setup:
 
 I do not have a token count for phases 3 to 5 yet.
 
-Reviews caught real bugs. In phase 3 a review found false "finished" notifications for sessions that had no plugin. In phase 4 a review found that the warm refresh re-parsed live sessions, which took 14.5 s and came down to 0.1 s. Another found an unbounded parse cache, and another added secret redaction to Export.
+Reviews caught real bugs. In phase 3 a review found false "finished" notifications for sessions that had no plugin. In phase 4 a review found that the warm refresh re-parsed live sessions, which made a warm refresh during live writes take 14.5 s; after the fix an idle warm refresh takes 0.1 s. Another found an unbounded parse cache, and another added secret redaction to Export.
 
 ## Skills this project shows
 
@@ -153,7 +153,7 @@ The stack is the Python standard library for the app, a plain JS page, a TypeScr
 | Alerts on screen | 50 stacked | none stacked; at most 3 per live session, cleared after 12 h |
 | Page height at 1240 x 900 | 14,721 px | 900 px |
 | Report size | 2.0 MB | summary 2.7 KB, then pages on demand (fixture of 15 sessions) |
-| Automated tests | 10 Python, 6 plugin | 314 Python (6 skipped), 46 JS, 61 plugin, plus the browser check |
+| Automated tests | 10 Python, 6 plugin | 316 Python (6 skipped), 46 JS, 61 plugin, plus the browser check |
 | Cold-build memory | 451 MB (phase 1) | 117 MB |
 | Warm refresh | not measured | 0.1 s (library call with nothing changed and no live writes; an earlier run took 14.5 s; the app path was not measured) |
 | Bundled Python in the repo tree | 26 MB | removed; the zip carries it instead |

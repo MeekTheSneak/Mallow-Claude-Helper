@@ -20,7 +20,7 @@ The images come from the demo scenarios (`python tools/make_capture.py`), so the
 
 ## Install
 
-**Windows zip.** Download `Mallow-<version>-windows.zip` from the [Releases page](https://github.com/MeekTheSneak/Mallow-Claude-Helper/releases), extract it somewhere you will keep it, and double-click **Open Mallow (Windows).bat**. Python is inside, so there's nothing else to install. Windows asks "Do you want to run this file?" once, because the file came from the internet; click Run. If you want a desktop icon, run **Add Mallow to Desktop (Windows).bat** once.
+**Windows zip.** Download `Mallow-<version>-windows.zip` from the [Releases page](https://github.com/MeekTheSneak/Mallow-Claude-Helper/releases) (from v2.0.0; it is empty until the first release is tagged), extract it somewhere you will keep it, and double-click **Open Mallow (Windows).bat**. Python is inside, so there's nothing else to install. Windows asks "Do you want to run this file?" once, because the file came from the internet; click Run. If you want a desktop icon, run **Add Mallow to Desktop (Windows).bat** once.
 
 **pipx, any OS, Python 3.9 or newer.**
 
@@ -116,7 +116,7 @@ flowchart LR
   SRV --> WEB
   WEB --> WIN
   SRV <--> CS
-  CS <-->|"backup first, only when a switch is flipped"| SET
+  CS <-->|"backup first; switches, and the one-time 1.0 cleanup"| SET
 ```
 
 Claude Code writes each session to a transcript file, and Mallow reads those. The plugin reports exact state to the app, which uses it in place of the transcript's estimate. The page is plain JavaScript served from 127.0.0.1 and shown in a native window, an app window or a browser tab. History is an index saved in `~/.mallow`, so only the first load reads everything. The same diagram is in [docs/architecture.md](docs/architecture.md), and the story of the build is in the [case study](docs/case-study.md).

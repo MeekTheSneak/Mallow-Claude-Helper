@@ -36,10 +36,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 PROJECTS = ["mallow-claude-helper", "clip-hunter", "ai-civilization", "portfolio-site",
-            "neoforge-mod", "job-search", "roblox-obby", "dotfiles"]
+            "neoforge-mod", "api-server", "roblox-obby", "dotfiles"]
 TITLES = ["Phase 3: the new desktop window", "Retry the VOD download when Twitch drops it",
           "Spec review for the settlement sim", "Swap the hero for the 3D banner",
-          "Mixin crash on world load", "Tailor the cover letter for Polaris",
+          "Mixin crash on world load", "Add unit tests for the date parser",
           "Checkpoint saves in the obby", "Tidy the PowerShell profile"]
 WORK = [("edit", "edit web/js/room.js"), ("bash", "run npm test"), ("read", "read docs/spec.md"),
         ("web", "fetch docs.anthropic.com"), ("agent", "start Explore agent"), ("think", "thinking")]

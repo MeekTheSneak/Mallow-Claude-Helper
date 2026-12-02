@@ -4,6 +4,8 @@ name: Release
 # Run it from the Actions tab (workflow_dispatch) for a dry run: it builds and uploads the zip as a workflow
 # artifact and creates no release. The first dry run also prints the SHA-256 that PY_EMBED_SHA256 in
 # tools/build_release.py needs.
+# Until PY_EMBED_SHA256 is set, every run (dry or tag) stops at the build step on purpose and ends red with no zip.
+# Verify the printed hash against python.org before committing it.
 
 on:
   push:

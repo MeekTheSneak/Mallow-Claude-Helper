@@ -47,6 +47,12 @@ class BuildRelease(unittest.TestCase):
         self.site = self.dir / "site"
         fake_site(self.site)
 
+    def test_pip_allows_the_proxy_tools_sdist(self):
+        args = br.pip_install_args(self.dir / "site")
+        self.assertIn("--only-binary=:all:", args)
+        self.assertIn("--no-binary=proxy_tools", args)
+        self.assertIn("pywebview==6.2.1", args)
+
     def test_assemble_layout(self):
         root = br.assemble(self.dir / "stage", self.embed, self.site, "2.0.0")
         self.assertEqual(root, self.dir / "stage" / "Mallow")

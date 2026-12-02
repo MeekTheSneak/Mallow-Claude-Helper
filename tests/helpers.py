@@ -32,7 +32,7 @@ class Sandbox(unittest.TestCase):
     """Each test gets its own home folder, so ~/.mallow and ~/.claude are temporary."""
 
     def setUp(self):
-        self.home = Path(tempfile.mkdtemp(prefix="mallow-test-"))
+        self.home = Path(tempfile.mkdtemp(prefix="mallow-test-")).resolve()
         self._env = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR")}
         os.environ["HOME"] = os.environ["USERPROFILE"] = str(self.home)
         os.environ.pop("CLAUDE_CONFIG_DIR", None)

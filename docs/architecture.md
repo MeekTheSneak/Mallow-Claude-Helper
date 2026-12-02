@@ -37,7 +37,7 @@ flowchart LR
   SRV --> WEB
   WEB --> WIN
   SRV <--> CS
-  CS <-->|"backup first, only when a switch is flipped"| SET
+  CS <-->|"backup first; switches, and the one-time 1.0 cleanup"| SET
 ```
 
-Claude Code writes each session to a transcript file. `transcripts.py` parses them, `live.py` turns the recent ones into the live state, and `history.py` keeps an index of all of them in `~/.mallow` so the History tab does not re-read 13 GB at every start. The plugin sends exact state to `/api/plugin/state`, which beats the transcript's estimate. `server.py` listens on 127.0.0.1 only and serves the page and the JSON API; `window.py` shows the page in a native window, an app window or a browser tab. `claude_settings.py` edits `~/.claude/settings.json` only when a switch on the Settings tab is flipped, after saving a backup.
+Claude Code writes each session to a transcript file. `transcripts.py` parses them, `live.py` turns the recent ones into the live state, and `history.py` keeps an index of all of them in `~/.mallow` so the History tab does not re-read 13 GB at every start. The plugin sends exact state to `/api/plugin/state`, which beats the transcript's estimate. `server.py` listens on 127.0.0.1 only and serves the page and the JSON API; `window.py` shows the page in a native window, an app window or a browser tab. `claude_settings.py` edits `~/.claude/settings.json` after saving a backup, and only when a switch on the Settings tab is flipped or, once on first start, to remove the old 1.0 trims hook.
