@@ -23,7 +23,7 @@ addEventListener('pointerdown', () => { delete html.dataset.input; });
 
 const nowSec = () => Date.now() / 1000 + app.offset;
 const view = () => ({ records: app.records, limits: app.limits, roomIds: app.roomIds, furs: app.furs,
-  selected: app.selected, now: nowSec(), connected: app.connected });
+  selected: app.selected, now: nowSec(), connected: app.connected, renderError: app.renderError });
 
 function applyTheme() {
   const t = effectiveTheme(prefs.theme);
@@ -119,10 +119,12 @@ async function poll() {
   }
   try {
     onLive(data);
+    app.renderError = false;
     html.dataset.ready = '1';
   } catch (e) {                                  // the app answered; the page failed drawing it
     console.error(e);
-    $('#summaryText').textContent = 'Mallow could not draw this update. Reload the window to try again.';
+    app.renderError = true;                      // drawSummary keeps the message through the per-second redraws
+    try { sessions.render(view()); } catch (e2) { console.error(e2); }
   }
 }
 async function loop() { await poll(); setTimeout(loop, 1000); }        // one request at a time

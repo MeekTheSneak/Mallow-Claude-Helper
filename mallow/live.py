@@ -22,6 +22,7 @@ from .transcripts import (AGENT_TOOLS, CHARS_PER_TOKEN, EDIT_TOOLS, activity_for
 
 LIVE_WINDOW_SECONDS = 6 * 3600     # files touched this recently are watched live
 YOUR_TURN_SECONDS = 30 * 60        # "your turn" becomes idle after this long without a reply
+TURN_END_HOLD_SECONDS = 20         # a transcript-only working -> your_turn must last this long before it is reported
 COMMAND_TOOLS = ("Bash", "PowerShell")
 OLD_STATUS = {"working": "working", "needs_ok": "working", "your_turn": "your_turn", "idle": "idle", "ended": "idle"}
 TRANSCRIPT_STATE = {"working": "working", "thinking": "working", "your_turn": "your_turn", "idle": "idle"}
@@ -125,6 +126,7 @@ class Watcher:
         self.first_seen = {}         # session id -> (first seen, last listed): fur order and ties (spec 6.2)
         self.last_state = {}         # session id -> its state at the last scan
         self.last_project = {}       # session id -> its project name at the last scan
+        self.turn_hold = {}          # session id -> when a transcript-only session first read "your turn" (held, not yet reported)
         self.primed = False          # the first scan only records states; changes count from the second
         self.listeners = []          # called after each scan with that scan's state events (the notifier)
 
@@ -397,6 +399,8 @@ class Watcher:
             if self.primed:
                 for sid, r in current.items():
                     old = self.last_state.get(sid)
+                    r = dict(r, state=self._held(sid, r, old, now))
+                    current[sid] = r
                     if old != r["state"]:
                         changes.append(self._push("state", sid, **{"from": old, "to": r["state"]},
                                                   project=_project_name(r["project"]), title=r["title"][:120],
@@ -405,6 +409,8 @@ class Watcher:
                     if sid not in current:
                         changes.append(self._push("ended", sid, **{"from": old},
                                                   project=self.last_project.get(sid, "")))
+            if not self.primed:
+                self.turn_hold.clear()
             self.last_state = {sid: r["state"] for sid, r in current.items()}
             self.last_project = {sid: _project_name(r["project"]) for sid, r in current.items()}
             self.primed = True
@@ -414,6 +420,16 @@ class Watcher:
                 listener(changes)
             except Exception as e:                       # a listener's problem must not stop the scan
                 self._log_once("state listener", e)
+
+    def _held(self, sid, r, old, now):
+        """Claude writes a text block, then spends seconds producing a tool call, so a transcript-only session briefly
+        reads "your turn" mid-turn. Report working -> your_turn only after it has held for TURN_END_HOLD_SECONDS;
+        plugin reports are exact and pass straight through."""
+        if r["state"] == "your_turn" and old == "working" and r.get("source") == "transcript":
+            since = self.turn_hold.setdefault(sid, now)
+            return "your_turn" if now - since >= TURN_END_HOLD_SECONDS else old
+        self.turn_hold.pop(sid, None)
+        return r["state"]
 
     # -- one record per session --
     def records(self, now=None):

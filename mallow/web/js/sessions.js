@@ -80,6 +80,11 @@ export class Sessions {
       el.summaryText.textContent = location.protocol === 'file:' ? 'Open Mallow with its launcher' : 'Not connected to Mallow';
       return;
     }
+    if (this.v.renderError) {
+      el.summary.dataset.tone = 'offline';
+      el.summaryText.textContent = 'Mallow could not draw this update. Reload the window to try again.';
+      return;
+    }
     el.summary.dataset.tone = summaryTone(records);
     el.summaryText.textContent = summaryText(records);
   }

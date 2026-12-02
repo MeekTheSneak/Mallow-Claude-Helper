@@ -10,7 +10,7 @@ from helpers import Sandbox, Transcript
 
 from mallow.alerts import AlertBook
 from mallow.transcripts import parse_ts, role_for
-from mallow.live import Watcher
+from mallow.live import TURN_END_HOLD_SECONDS, Watcher
 from mallow.plugin_state import PluginReports
 
 
@@ -63,6 +63,66 @@ class Live(Sandbox):
                          [("s1", "working", "needs_ok", "clip-hunter", "Bash wants approval")])
         self.assertEqual(heard, ev)
         self.assertEqual(w.snapshot(0, clock[0])["events"][-1]["to"], "needs_ok")
+
+    def _mid_turn(self, clock, w):
+        """A transcript session working on a tool call, already seen by one scan."""
+        t = Transcript("s1", "/w/app", start=datetime.fromtimestamp(clock[0] - 120, timezone.utc))
+        t.prompt("write it")
+        tid = t.tool("Write", {"file_path": "a.py", "content": "x"})
+        path = t.write(self.projects / "-w" / "s1.jsonl")
+        w.scan(clock[0])
+        return t, tid, path
+
+    def _your_turn_events(self, w):
+        return [e for e in w.events if e["type"] == "state" and e["to"] == "your_turn"]
+
+    def test_a_short_pause_in_a_transcript_session_is_not_a_turn_end(self):
+        clock, reports, w = self._clocked()
+        t, tid, path = self._mid_turn(clock, w)
+        t.result(tid)
+        t.reply("Now I'll write the file.", stop=None)
+        t.write(path)
+        clock[0] += 1
+        w.scan(clock[0])                                  # quiet for more than 6 s: the page-level record says your turn
+        self.assertEqual(next(r for r in w.records(clock[0]) if r["id"] == "s1")["state"], "your_turn")
+        self.assertEqual(self._your_turn_events(w), [])
+        t.tool("Write", {"file_path": "b.py", "content": "y"})   # the tool call lands 10 s later
+        t.write(path)
+        clock[0] += 10
+        w.scan(clock[0])
+        clock[0] += 30
+        w.scan(clock[0])
+        self.assertEqual([e for e in w.events if e["type"] == "state"], [])
+
+    def test_a_real_turn_end_in_a_transcript_session_is_reported_after_the_hold(self):
+        clock, reports, w = self._clocked()
+        heard = []
+        w.listeners.append(heard.extend)
+        t, tid, path = self._mid_turn(clock, w)
+        t.result(tid)
+        t.reply("All done.", stop=None)
+        t.write(path)
+        clock[0] += 1
+        w.scan(clock[0])
+        clock[0] += TURN_END_HOLD_SECONDS - 2
+        w.scan(clock[0])
+        self.assertEqual(self._your_turn_events(w), [])
+        clock[0] += 3
+        w.scan(clock[0])
+        ev = self._your_turn_events(w)
+        self.assertEqual([(e["from"], e["to"]) for e in ev], [("working", "your_turn")])
+        self.assertEqual(heard, ev)
+        clock[0] += 60
+        w.scan(clock[0])
+        self.assertEqual(len(self._your_turn_events(w)), 1)
+
+    def test_a_plugin_session_is_not_held(self):
+        clock, reports, w = self._clocked()
+        reports.accept(report("p1", "working"))
+        w.scan(clock[0])
+        reports.accept(report("p1", "your_turn"))
+        w.scan(clock[0])
+        self.assertEqual([(e["from"], e["to"]) for e in self._your_turn_events(w)], [("working", "your_turn")])
 
     def test_a_session_that_arrives_later_comes_from_nothing(self):
         clock, reports, w = self._clocked()
