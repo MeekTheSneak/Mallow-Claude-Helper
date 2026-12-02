@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "phase*", overhaul]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+        python: ["3.9", "3.12"]
+        # If a first run shows that macos-latest (arm64) has no Python 3.9, move that one cell to macos-13:
+        # add `exclude: [{os: macos-latest, python: "3.9"}]` and `include: [{os: macos-13, python: "3.9"}]`.
+    env:
+      PYTHONUTF8: "1"
+      MALLOW_SKIP_BROWSER: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Python tests
+        run: python -m unittest discover -s tests
+
+  node:
+    name: page tests (Node 20)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: JavaScript tests
+        run: node --test "tests/js/*.test.mjs"
+
+  package:
+    name: pip install and wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - name: Install and run the command
+        run: |
+          python -m pip install .
+          mallow --version
+      - name: Build a wheel and look inside
+        run: |
+          python -m pip install wheel
+          python -m pip wheel . --no-deps -w wheelhouse
+          python -c "import glob, zipfile; w = glob.glob('wheelhouse/*.whl')[0]; names = zipfile.ZipFile(w).namelist(); assert 'mallow/web/index.html' in names, names[:20]; print('ok', w)"
+
+  browser:
+    name: page check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    env:
+      PYTHONUTF8: "1"
+      MALLOW_CHECK_NO_SANDBOX: ${{ matrix.os == 'ubuntu-latest' && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Screenshots and height check
+        shell: bash
+        run: |
+          python tools/demo.py --check --tabs --out shots || { c=$?; if [ "$c" -eq 3 ]; then echo "::notice::no Chrome or Edge on this runner, browser check skipped"; else exit "$c"; fi; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ matrix.os }}
+          path: shots/
+          if-no-files-found: ignore
+
+  plugin:
+    name: plugin validate and test
+    # Checked signed out on Claude Code 2.1.322 with an empty home (phase 5, Task 3). If CI shows otherwise, remove this job.
+    runs-on: ubuntu-latest
+    env:
+      DISABLE_AUTOUPDATER: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install Claude Code
+        run: npm install -g @anthropic-ai/claude-code@2.1.322
+      - name: Validate and test the plugin on an empty home
+        run: |
+          fresh="$RUNNER_TEMP/claude-home"
+          mkdir -p "$fresh"
+          export HOME="$fresh" CLAUDE_CONFIG_DIR="$fresh/.claude"
+          claude plugin validate plugin
+          claude plugin validate .
+          claude plugin test plugin

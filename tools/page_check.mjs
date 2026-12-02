@@ -13,7 +13,8 @@
    {findings, projects, sessionRows, chartPoints, chartEmpty, pluginState, trimsRetry}, read from the tabs' DOM
    contract (#findings .finding, #projects .proj, #sessions .sess-row, #limitChart .pt, #limitEmpty not hidden,
    #pluginStatus[data-state], #trimsRetry not hidden).
-   --reduced 1 emulates prefers-reduced-motion: reduce. */
+   --reduced 1 emulates prefers-reduced-motion: reduce.
+   MALLOW_CHECK_NO_SANDBOX=1 adds --no-sandbox to the browser (needed on the Linux CI runner; never set it otherwise). */
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -135,8 +136,10 @@ async function main() {
   const themes = (a.themes || 'day').split(',');
   mkdirSync(a.out, { recursive: true });
   const profile = mkdtempSync(join(tmpdir(), 'mallow-check-'));
-  const proc = spawn(browser, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-    '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' });
+  const flags = ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    '--remote-debugging-port=0', `--user-data-dir=${profile}`];
+  if (process.env.MALLOW_CHECK_NO_SANDBOX === '1') flags.push('--no-sandbox');
+  const proc = spawn(browser, [...flags, 'about:blank'], { stdio: 'ignore' });
   let cdp = null;
   try {
     cdp = await connect(profile);
