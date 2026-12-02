@@ -78,6 +78,14 @@ class Pricing(unittest.TestCase):
         self.assertIsNone(P.call_usd(call("claude-3-5-haiku-20241022", out=10)))
         self.assertEqual(P.call_usd(call("<synthetic>")), 0.0)
 
+    def test_fast_mode_and_us_only_calls_have_no_figure(self):
+        from mallow.transcripts import usage_parts
+        base = {"input_tokens": 10, "output_tokens": 10}
+        std = {**usage_parts({**base, "speed": "standard", "inference_geo": "global"}), "model": "claude-opus-5-5"}
+        self.assertIsNotNone(P.call_usd(std))
+        for extra in ({"speed": "fast"}, {"inference_geo": "us"}):
+            self.assertIsNone(P.call_usd({**usage_parts({**base, **extra}), "model": "claude-opus-5-5"}))
+
     def test_source_and_date_are_recorded(self):
         self.assertTrue(P.PRICING_URL.startswith("https://") and P.PRICING_URL.endswith("/about-claude/pricing"))
         self.assertRegex(P.PRICING_CHECKED, r"^\d{4}-\d{2}-\d{2}$")

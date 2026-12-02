@@ -36,7 +36,9 @@ def usage_parts(usage: dict) -> dict:
     cw1h = _count(cc.get("ephemeral_1h_input_tokens"))
     cw5 = _count(cc["ephemeral_5m_input_tokens"]) if "ephemeral_5m_input_tokens" in cc else max(0, cw_total - cw1h)
     return {"in": _count(usage.get("input_tokens")), "cw5": cw5, "cw1h": cw1h,
-            "cr": _count(usage.get("cache_read_input_tokens")), "out": _count(usage.get("output_tokens"))}
+            "cr": _count(usage.get("cache_read_input_tokens")), "out": _count(usage.get("output_tokens")),
+            # fast mode (speed "fast") and US-only inference (inference_geo "us") bill at a different rate that is not in the price table
+            "special": usage.get("speed") == "fast" or usage.get("inference_geo") == "us"}
 
 
 def _str(v, default=""):
@@ -136,12 +138,35 @@ def text_len(content):
     return total
 
 
+_VAL = r"""("[^"]*"|'[^']*'|[^\s"']+)"""
+_SECRET_WORD = r"(?:key|token|secret|passw(?:or)?d|pwd|credential|auth|signature)"
+_REDACTIONS = [
+    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 [redacted]"),
+    (re.compile(r"(?i)\b([A-Za-z0-9_]*" + _SECRET_WORD + r"[A-Za-z0-9_]*)=" + _VAL), r"\1=[redacted]"),
+    (re.compile(r"(?i)(--?[A-Za-z0-9-]*" + _SECRET_WORD + r"[A-Za-z0-9-]*)(\s+)(?!-)" + _VAL), r"\1\2[redacted]"),
+    (re.compile(r"(?i)\b(authorization|x-api-key|api-key)(\s*:\s*)(?!\[redacted\]|bearer|basic)[^\s\"']+"), r"\1\2[redacted]"),
+    (re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}"
+                r"|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*)"), "[redacted]"),
+    (re.compile(r"(?<![\w/.\-])[0-9a-fA-F]{32,}(?![\w/.\-])"), "[redacted]"),
+    (re.compile(r"(?<![\w/.\-])(?=[A-Za-z0-9+_-]*\d)(?=[A-Za-z0-9+_-]*[A-Z])(?=[A-Za-z0-9+_-]*[a-z])[A-Za-z0-9+_-]{40,}={0,2}(?![\w/.\-])"), "[redacted]"),
+]
+
+
+def redact(text) -> str:
+    """Command text with token-like values hidden: bearer tokens, KEY=value and --token value secrets, well-known
+    key prefixes, and long hex or base64 strings. For anything that leaves the transcript (the index, the brief)."""
+    text = str(text)
+    for rx, sub in _REDACTIONS:
+        text = rx.sub(sub, text)
+    return text
+
+
 def tool_target(inp):
     if not isinstance(inp, dict):
         return ""
     for key in ("file_path", "notebook_path", "command", "url", "pattern", "query", "path", "description", "prompt"):
         if inp.get(key):
-            return str(inp[key]).replace("\n", " ")[:140]
+            return redact(str(inp[key]).replace("\n", " "))[:140]
     return ""
 
 
@@ -223,7 +248,8 @@ class Session:
         self.edit_events = []      # (ts, path | None | ("cmd", text)): edits from any thread
         self.reads = Counter()     # path -> longest run of full reads with no edit between (set when merged)
         self.tool_counts = Counter()
-        self.compactions = []
+        self.compactions = []      # compact_boundary records; Claude Code also writes an isCompactSummary record for each
+        self.compact_summaries = []   # of those, kept only for files that have no boundary records
         self.prompts = 0
         self.prompt_keys = []      # (ts, text start) per prompt and (tid, name, ts) per tool use, so a resumed copy counts once
         self.tool_keys = []
@@ -293,9 +319,10 @@ def parse_file(path):
             if rtype == "summary" and rec.get("summary") and isinstance(rec["summary"], str):
                 s.summary = rec["summary"]
                 continue
-            if rec.get("isCompactSummary") or (rtype == "system" and rec.get("subtype") == "compact_boundary"):
+            is_boundary = rtype == "system" and rec.get("subtype") == "compact_boundary"
+            if rec.get("isCompactSummary") or is_boundary:
                 if ts:
-                    s.compactions.append(ts)
+                    (s.compactions if is_boundary else s.compact_summaries).append(ts)
                 continue
             msg = rec.get("message")
             if not isinstance(msg, dict):
@@ -370,10 +397,11 @@ def merge_pieces(sid, pieces):
         out.edit_events.extend(pc.edit_events)
         out.tool_keys.extend(pc.tool_keys)
         out.compactions.extend(pc.compactions)
+        out.compact_summaries.extend(pc.compact_summaries)
         out.prompt_keys.extend(pc.prompt_keys)
     # a resumed copy repeats events, so equal ones count once
     out.results = list(dict.fromkeys(out.results))
-    out.compactions = list(dict.fromkeys(out.compactions))
+    out.compactions = list(dict.fromkeys(out.compactions or out.compact_summaries))   # one compaction writes both records
     out.prompt_keys = list(dict.fromkeys(out.prompt_keys))
     out.tool_keys = list(dict.fromkeys(out.tool_keys))
     out.prompts = len(out.prompt_keys)

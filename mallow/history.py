@@ -17,7 +17,8 @@ HEAVY_BASELINE = 30_000
 INDEX_VERSION = 2
 SAVE_EVERY_SECONDS = 20.0
 FRESH_SECONDS = 60
-PIECE_CACHE_FILES = 256     # parsed files kept in memory so a live session's unchanged siblings are not read again
+PIECE_CACHE_CALLS = 30_000  # total calls across the parsed files kept in memory (about 25 MB); a live session's siblings
+PIECE_CACHE_AGE = 6 * 3600  # are the only files worth keeping, so only files written within this many seconds are kept
 
 BIG_FIXES = {
     "Read": "Read it by line range, or add a short outline of the file to CLAUDE.md.",
@@ -65,6 +66,8 @@ def analyze(s):
     for c in calls:
         mix[c["model"]] += weight[id(c)]
     main_price = _price(main[0]) if main else None
+    long_main = sum(c["cw1h"] for c in main) > sum(c["cw5"] for c in main)      # a 1-hour session writes at the 1-hour rate
+    main_write = (main_price.cw1h if long_main else main_price.cw5) if main_price else None
 
     for prev, cur in zip(main, main[1:]):
         gap = (cur["ts"] - prev["ts"]).total_seconds() / 60
@@ -97,7 +100,7 @@ def analyze(s):
             continue
         stop = next((t for t in compact_times if t > ts), None)
         later = sum(1 for t in main_times if t > ts and (stop is None or t < stop))
-        carried = toks * (later * main_price.cr + main_price.cw5) / 1e6 if main_price else None
+        carried = toks * (later * main_price.cr + main_write) / 1e6 if main_price else None
         f.append({
             "kind": "Big tool result", "who": "claude", "usd": carried, "tokens": toks * (later + 1),
             "tool": name, "target": target, "toks": toks,
@@ -116,7 +119,7 @@ def analyze(s):
     if baseline >= HEAVY_BASELINE:
         f.append({
             "kind": "Heavy start", "who": "claude",
-            "usd": baseline * ((len(main) - 1) * main_price.cr + main_price.cw5) / 1e6 if main_price else None,
+            "usd": baseline * ((len(main) - 1) * main_price.cr + main_write) / 1e6 if main_price else None,
             "tokens": baseline * len(main),
             "detail": f"The first message already carried {baseline:,} tokens",
             "fix": "Trim CLAUDE.md and turn off MCP servers or plugins this project does not use.",
@@ -165,7 +168,7 @@ class HistoryIndex:
     one session in memory; the index is saved every SAVE_EVERY_SECONDS so an interrupted build resumes."""
 
     def __init__(self, root, index_path=None, clock=time.monotonic):
-        self.root = Path(root)
+        self.root = Path(root).expanduser().resolve()
         self.index_path = Path(index_path) if index_path else paths.index_path(self.root)
         self.clock = clock
         self.lock = threading.Lock()          # guards the fields below
@@ -265,10 +268,17 @@ class HistoryIndex:
             if not m:
                 return
             size, mtime = (m if isinstance(m, tuple) else (m["size"], m["mtime"]))
+            self._pieces.pop(path, None)
+            n = sum(len(x.calls) for x in pieces.values())
+            if n > PIECE_CACHE_CALLS or time.time() - mtime > PIECE_CACHE_AGE:
+                return                            # too big to keep, or not a live session: it is not read again soon
             self._pieces[path] = (size, mtime, pieces)
-            self._pieces.move_to_end(path)
-            while len(self._pieces) > PIECE_CACHE_FILES:
+            while len(self._pieces) > 1 and self.cached_calls() > PIECE_CACHE_CALLS:
                 self._pieces.popitem(last=False)
+
+    def cached_calls(self) -> int:
+        """Calls held by the piece cache (callers hold self.lock or accept a racy read)."""
+        return sum(len(x.calls) for hit in list(self._pieces.values()) for x in hit[2].values())
 
     def _analyse(self, sid, holders, cache):
         """One session from every file that holds it. cache: path -> parsed pieces, shared across the unit."""

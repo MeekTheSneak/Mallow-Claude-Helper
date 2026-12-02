@@ -1,4 +1,5 @@
 import json
+import os
 import time
 from unittest import mock
 
@@ -110,6 +111,16 @@ class Analyze(Sandbox):
         self.assertEqual(len(f), 1)
         self.assertAlmostEqual(f[0]["usd"], 0.232, 9)
         self.assertEqual(f[0]["tokens"], 40000 * 5)
+
+    def test_heavy_start_in_a_one_hour_session_uses_the_one_hour_write_rate(self):
+        t = Transcript()
+        t.prompt("go")
+        t.reply("ok", usage=Transcript.usage(inp=0, cw=0, cw1h=40000, cr=0))
+        for _ in range(4):
+            t.reply("ok", usage=Transcript.usage(inp=0, cw=0, cr=40000))
+        t.write(self.projects / "-p" / "s1.jsonl")
+        f = [x for x in load(self)["findings"] if x["kind"] == "Heavy start"]
+        self.assertAlmostEqual(f[0]["usd"], 40000 * (4 * 0.2 + 8) / 1e6, 9)
 
     def test_unpriced_findings_have_no_dollars_but_still_exist(self):
         t = Transcript(model="claude-3-5-haiku-20241022")
@@ -396,6 +407,28 @@ class LiveRefresh(Sandbox):
         _p, ix = self.build()
         with mock.patch.object(history, "parse_file", side_effect=AssertionError("parsed")):
             self.assertFalse(ix.refresh())
+
+    def test_piece_cache_is_bounded_by_calls(self):
+        with mock.patch.object(history, "PIECE_CACHE_CALLS", 6):
+            _p, ix = self.build()
+        self.assertLessEqual(ix.cached_calls(), 6)
+        self.assertGreater(ix.cached_calls(), 0)
+
+    def test_piece_cache_skips_old_files(self):
+        old = time.time() - 10 * 86400
+        five_turns().write(self.projects / "-p" / "s1.jsonl")
+        os.utime(self.projects / "-p" / "s1.jsonl", (old, old))
+        ix = history.HistoryIndex(self.projects, self.home / ".mallow" / "index.json")
+        ix.refresh()
+        self.assertEqual(ix.cached_calls(), 0)
+        self.assertEqual(ix.analyses()[0]["calls"], 5)
+
+    def test_piece_cache_skips_a_file_over_the_bound(self):
+        with mock.patch.object(history, "PIECE_CACHE_CALLS", 3):
+            five_turns().write(self.projects / "-p" / "s1.jsonl")
+            ix = history.HistoryIndex(self.projects, self.home / ".mallow" / "index.json")
+            ix.refresh()
+        self.assertEqual(ix.cached_calls(), 0)
 
     def test_appended_live_session_parses_only_its_changed_file(self):
         p, ix = self.build()

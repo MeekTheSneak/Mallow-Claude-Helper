@@ -58,6 +58,6 @@ def call_usd(c) -> Optional[float]:
     if not (c["in"] or c["cw5"] or c["cw1h"] or c["cr"] or c["out"]):
         return 0.0
     p = price_for(c["model"], c["in"] + c["cw5"] + c["cw1h"] + c["cr"])
-    if p is None:
+    if p is None or c.get("special"):          # fast mode and US-only inference have no price in the table: no figure
         return None
     return (c["in"] * p.inp + c["cw5"] * p.cw5 + c["cw1h"] * p.cw1h + c["cr"] * p.cr + c["out"] * p.out) / 1e6

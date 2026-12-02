@@ -5,6 +5,7 @@ import re
 from collections import defaultdict
 
 from .history_query import _name, parse_ts
+from .transcripts import redact
 
 HEAD = ("# Claude Code usage review\n\nThese are patterns from my recent sessions that waste usage. Please make the "
         "changes below. Keep each new CLAUDE.md rule to one line, and show me the diff before committing.\n\n")
@@ -36,8 +37,8 @@ def _project_items(lst) -> list:
     for s in lst:
         for f in s.get("findings", []):
             if f.get("kind") == "Big tool result" and f.get("who") == "claude":
-                e = big.setdefault((f.get("tool"), f.get("target")),
-                                   {"tool": f.get("tool") or "", "target": f.get("target") or "(no target)", "toks": 0, "n": 0})
+                e = big.setdefault((f.get("tool"), redact(f.get("target") or "")),
+                                   {"tool": f.get("tool") or "", "target": redact(f.get("target") or "(no target)"), "toks": 0, "n": 0})
                 e["toks"] = max(e["toks"], f.get("toks") or 0)
                 e["n"] += 1
     groups = {"Read": [], "Bash": [], "other": []}
@@ -61,7 +62,8 @@ def _project_items(lst) -> list:
     for s in lst:
         for f in s.get("findings", []):
             if f.get("kind") == "Re-read file":
-                rr[f.get("target")] = max(rr.get(f.get("target"), 0), f.get("count") or 0)
+                t = redact(f.get("target") or "")
+                rr[t] = max(rr.get(t, 0), f.get("count") or 0)
     top = sorted(rr.items(), key=lambda kv: -kv[1])[:6]
     if top:
         items.append("These files were re-read many times in one session:\n" +

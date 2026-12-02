@@ -3,7 +3,8 @@
   python tools/measure_history.py --root ~/.claude/projects [--keep]
 
 Builds a HistoryIndex whose saved file lives in a temporary folder (never ~/.mallow), then starts a second one from
-that file. Prints one JSON line: cold_seconds, peak_mb (peak memory of this process), sessions, files, warm_seconds.
+that file. Prints one JSON line: cold_seconds, peak_mb (peak memory of this process), sessions, files, warm_seconds,
+cold_parses, warm_parses (files read in each build), cached_calls (calls held by the piece cache after the cold build).
 --keep leaves the temporary folder and adds its path as "kept"."""
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import mallow.history as history_mod  # noqa: E402
 from mallow.history import HistoryIndex  # noqa: E402
 
 
@@ -53,6 +55,9 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if not args.root.is_dir():
         ap.error(f"--root {args.root} is not a folder")
+    parses = []
+    real_parse = history_mod.parse_file
+    history_mod.parse_file = lambda p: parses.append(1) or real_parse(p)
     tmp = Path(tempfile.mkdtemp(prefix="mallow-measure-"))
     try:
         index_file = tmp / "index.json"
@@ -61,12 +66,15 @@ def main(argv=None) -> int:
         cold.refresh()
         cold_s = time.perf_counter() - t0
         peak = peak_mb()
+        cold_parses, cached = len(parses), cold.cached_calls()
         t1 = time.perf_counter()
         warm = HistoryIndex(args.root, index_path=index_file)
         warm.refresh()
         warm_s = time.perf_counter() - t1
+        warm_parses = len(parses) - cold_parses
         out = {"cold_seconds": round(cold_s, 3), "peak_mb": round(peak, 1), "sessions": len(cold.sessions),
-               "files": len(cold.files), "warm_seconds": round(warm_s, 3)}
+               "files": len(cold.files), "warm_seconds": round(warm_s, 3),
+               "cold_parses": cold_parses, "warm_parses": warm_parses, "cached_calls": cached}
         if args.keep:
             out["kept"] = str(tmp)
         print(json.dumps(out))

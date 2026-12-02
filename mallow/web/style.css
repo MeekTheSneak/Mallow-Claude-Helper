@@ -419,3 +419,5 @@ dialog textarea{display:block;width:100%;height:min(320px,50dvh);margin:var(--s3
   .fx{display:none}
   *,*::before,*::after{transition-duration:150ms!important;transition-delay:0ms!important}
 }
+
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}

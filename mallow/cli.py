@@ -135,7 +135,7 @@ def main(argv=None):
         sys.exit("Couldn't find a free local port.")
 
     migrate.run()
-    root = (args.root or paths.projects_root()).expanduser()
+    root = (args.root or paths.projects_root()).expanduser().resolve()
     app = build_app(root, port)
     watcher, history = app.watcher, app.history
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app))

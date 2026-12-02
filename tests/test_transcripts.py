@@ -24,7 +24,7 @@ class Parse(Sandbox):
     def test_usage_parts_splits_cache_writes(self):
         u = {"input_tokens": 3, "cache_creation_input_tokens": 500, "cache_read_input_tokens": 7, "output_tokens": 9,
              "cache_creation": {"ephemeral_1h_input_tokens": 200}}
-        self.assertEqual(T.usage_parts(u), {"in": 3, "cw5": 300, "cw1h": 200, "cr": 7, "out": 9})
+        self.assertEqual(T.usage_parts(u), {"in": 3, "cw5": 300, "cw1h": 200, "cr": 7, "out": 9, "special": False})
 
     def test_subagent_files_are_marked_and_merged(self):
         main = Transcript("s1")
@@ -180,6 +180,28 @@ class Rereads(Sandbox):
     def test_norm_path(self):
         self.assertEqual(T.norm_path(r"C:\W\a\b.py"), "c:/w/a/b.py")
         self.assertEqual(T.norm_path("/W//a/"), "/W/a")
+
+
+class Compactions(Sandbox):
+    def write(self, with_boundary):
+        t = Transcript()
+        t.prompt("go")
+        t.reply("ok")
+        for _ in range(2):
+            if with_boundary:
+                t.compact()
+            t.prompt("summary text", isCompactSummary=True, after=1)
+        return t.write(self.projects / "-w" / "s1.jsonl")
+
+    def test_one_compaction_with_both_records_counts_once(self):
+        self.write(True)
+        self.assertEqual(len(T.load_sessions(self.projects)["s1"].compactions), 2)
+
+    def test_summary_records_count_when_a_file_has_no_boundaries(self):
+        self.write(False)
+        s = T.load_sessions(self.projects)["s1"]
+        self.assertEqual(len(s.compactions), 2)
+        self.assertEqual(s.prompts, 1)
 
 
 class ResumedCopy(Sandbox):

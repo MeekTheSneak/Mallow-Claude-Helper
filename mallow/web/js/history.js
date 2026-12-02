@@ -13,6 +13,8 @@ import { drawChart, dayLabel } from './chart.js';
 const $ = (s) => document.querySelector(s);
 const PAGE = 25;
 const LOAD_ERROR = "Mallow couldn't load your history. Open Mallow with its launcher, then reload.";
+const findingAmt = (f) => (f.usd !== null && f.usd !== undefined ? `${fmtUsd(f.usd)} API-equivalent`
+  : (f.tokens ? `${kTok(f.tokens)} tokens` : (f.count ? plural(f.count, 'read') : '')));
 const prettyModel = (m) => m.replace(/^claude-/, '').replace(/(\d+)-(\d+)/g, '$1.$2').split('-').map((w) => (/^[a-z]+$/.test(w) ? w[0].toUpperCase() + w.slice(1) : w)).join(' ');
 
 export class History {
@@ -175,11 +177,11 @@ export class History {
   findingHTML(x) {
     const v = findingView(x);
     const money = x.usd !== null && x.usd !== undefined;
-    const amt = money ? v.amount : `${kTok(x.tokens || 0)} tokens`;
+    const amt = money ? v.amount : (x.tokens ? `${kTok(x.tokens)} tokens` : (x.count ? plural(x.count, 'read') : ''));
     return `<article class="finding"><span class="f-ico">${icon(kindIcon(x.kind), 22, 'currentColor')}</span>
       <div class="f-main"><h3 class="f-k">${esc(v.title)}</h3><p class="f-d">${esc(v.detail)}</p><p class="f-fix">${esc(v.fix)}</p>
         <p class="f-where">${esc(v.in)}${v.more ? ` <span>${esc(v.more)}</span>` : ''}</p></div>
-      <div class="f-side"><span class="f-amt">${esc(amt)}</span>${money ? '<span class="f-cap">API-equivalent</span>' : ''}
+      <div class="f-side">${amt ? `<span class="f-amt">${esc(amt)}</span>` : ''}${money ? '<span class="f-cap">API-equivalent</span>' : ''}
         <button type="button" class="btn-s" data-sid="${esc(x.sid)}" aria-label="Open session: ${esc(x.title)}">Open session</button></div></article>`;
   }
 
@@ -261,7 +263,7 @@ export class History {
     rowsEl.innerHTML = items.map((it) => {
       const v = sessionRowView(it);
       return `<div class="sess-row"><span class="sr-t" title="${esc(it.title)}">${esc(v.title)}</span>
-        <span class="sr-m"><span>${esc(v.when)}</span><span>${esc(v.dur)}</span><span class="sr-usd">${esc(v.usd)}</span>
+        <span class="sr-m"><span>${esc(v.when)}</span><span>${esc(v.dur)}</span><span class="sr-usd">${esc(v.usd)}<span class="vh"> API-equivalent cost</span></span>
         <span${v.hitBad ? ' class="bad"' : ''}>cache ${esc(v.hit)}</span>${v.flags ? `<span class="bad">${esc(v.flags)}</span>` : ''}</span>
         <button type="button" class="btn-s" data-sid="${esc(it.id)}" aria-label="Details: ${esc(it.title)}">Details</button></div>`;
     }).join('') + (items.length < total ? `<button type="button" class="rows-more" data-more="${esc(path)}">Show all ${total} sessions</button>` : '');
@@ -319,7 +321,7 @@ export class History {
       <p class="h-note">${esc(bits.join(', '))}</p>
       ${(s.models || []).length ? `<p class="h-note"><b>Models</b> ${esc(s.models.map(([m, u]) => `${prettyModel(m)} ${pct(u)}`).join(', '))}</p>` : ''}
       ${(s.tools || []).length ? `<p class="h-note"><b>Tools</b> ${esc(s.tools.map(([n, c]) => `${n} ${c}`).join(', '))}</p>` : ''}
-      ${(s.findings || []).length ? `<h4 class="sd-h">Findings</h4>${s.findings.map((f) => `<div class="sd-find"><b>${esc(f.kind)}</b> <span class="f-amt-s">${esc(f.usd === null || f.usd === undefined ? `${kTok(f.tokens || 0)} tokens` : fmtUsd(f.usd))}</span><p class="f-d">${esc(f.detail)}</p><p class="f-fix">${esc(f.fix)}</p></div>`).join('')}` : ''}`;
+      ${(s.findings || []).length ? `<h4 class="sd-h">Findings</h4>${s.findings.map((f) => `<div class="sd-find"><b>${esc(f.kind)}</b> ${findingAmt(f) ? `<span class="f-amt-s">${esc(findingAmt(f))}</span>` : ''}<p class="f-d">${esc(f.detail)}</p><p class="f-fix">${esc(f.fix)}</p></div>`).join('')}` : ''}`;
   }
 
   async openExport(project, opener) {

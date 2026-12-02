@@ -60,3 +60,42 @@ class Brief(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Redaction(unittest.TestCase):
+    CASES = [
+        ('curl -H "Authorization: Bearer abc123def456ghi789" https://x.io', "abc123def456ghi789"),
+        ("curl -H 'Authorization: Basic dXNlcjpwYXNzd29yZA==' https://x.io", "dXNlcjpwYXNzd29yZA"),
+        ("API_KEY=supersecretvalue1 npm run build", "supersecretvalue1"),
+        ('GITHUB_TOKEN="ghp_abcdefghijklmnopqrstuvwx" gh pr list', "abcdefghijklmnopqrstuvwx"),
+        ("tool --token s3cr3tvalue --verbose", "s3cr3tvalue"),
+        ("tool --password=hunter22 run", "hunter22"),
+        ("echo sk-ant-api03-abcdefghijklmnopqrstuvwxyz", "abcdefghijklmnopqrstuvwxyz"),
+        ("echo 0123456789abcdef0123456789abcdef01234567", "0123456789abcdef0123456789abcdef01234567"),
+        ("echo aB3dE6gH9jK2mN5pQ8sT1vW4yZ7aB3dE6gH9jK2mN5pQ8s", "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7aB3dE6gH9jK2mN5pQ8s"),
+    ]
+
+    def test_redact_hides_each_secret_and_keeps_the_command(self):
+        from mallow.transcripts import redact
+        for cmd, secret in self.CASES:
+            out = redact(cmd)
+            self.assertNotIn(secret, out, cmd)
+            self.assertIn("[redacted]", out, cmd)
+        self.assertEqual(redact("npm test -- --verbose --no-cache"), "npm test -- --verbose --no-cache")
+        self.assertEqual(redact("git log --oneline -n 5 src/some/long/path/to/a/file_name.py"), "git log --oneline -n 5 src/some/long/path/to/a/file_name.py")
+
+    def test_brief_redacts_commands_from_an_older_index(self):
+        a = [sess("1", "2026-11-18T09:00:00+00:00", "2026-11-18T10:00:00+00:00",
+                  findings=[big("Bash", "curl -H 'Authorization: Bearer abc123def456ghi789' https://x.io", 9000),
+                            {"kind": "Re-read file", "who": "claude", "tool": "Read", "target": "TOKEN=abcdef123456 a.sh", "count": 4, "usd": None}])]
+        text = build_brief(a, "all projects", tz=timezone.utc)
+        self.assertNotIn("abc123def456ghi789", text)
+        self.assertNotIn("abcdef123456", text)
+        self.assertIn("curl", text)
+
+
+class IndexTarget(unittest.TestCase):
+    def test_tool_target_is_redacted_before_it_is_cut(self):
+        from mallow.transcripts import tool_target
+        t = tool_target({"command": "x" * 120 + " TOKEN=abcdef123456789"})
+        self.assertNotIn("abcdef", t)
