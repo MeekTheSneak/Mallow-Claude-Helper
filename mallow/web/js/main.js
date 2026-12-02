@@ -1,20 +1,28 @@
-/* Mallow's window: tabs, the poll loop, the one-time notice, the theme, and what the page tells the app about
-   itself. Task 7 adds the rows and the detail; Task 8 the room's hamsters. */
+/* Mallow's window: polls the app every second and hands the live records to the rows and the detail; tabs, the
+   one-time notice, the theme, and what the page tells the app about itself. Task 8 adds the room's hamsters. */
 import * as api from './api.js';
 import { prefs, setPref } from './prefs.js';
-import { effectiveTheme, plural } from './logic.js';
+import { effectiveTheme, pickRoom, assignFurs, defaultSelection } from './logic.js';
 import { loadSprites } from './art.js';
 import { roomMarkup, wheelMarkup } from './rooms.js';
+import { furFilterDefs } from './furs.js';
+import { Sessions } from './sessions.js';
 import { History } from './history.js';
 import { Settings } from './settings.js';
 
 const $ = (s) => document.querySelector(s);
 const html = document.documentElement;
-const app = { seq: null, offset: 0, records: [], selected: null, acked: new Set(), theme: null };
+const app = { seq: null, offset: 0, connected: false, records: [], limits: [], roomIds: [], furs: new Map(),
+  selected: null, acked: new Set(), dismissed: new Set(), theme: null };
+let sessions = null;
 
 /* keyboard use turns transitions off (design-craft motion rule) */
 addEventListener('keydown', () => { html.dataset.input = 'keyboard'; });
 addEventListener('pointerdown', () => { delete html.dataset.input; });
+
+const nowSec = () => Date.now() / 1000 + app.offset;
+const view = () => ({ records: app.records, limits: app.limits, roomIds: app.roomIds, furs: app.furs,
+  selected: app.selected, now: nowSec(), connected: app.connected });
 
 function applyTheme() {
   const t = effectiveTheme(prefs.theme);
@@ -23,6 +31,36 @@ function applyTheme() {
   app.theme = t;
   $('#roomArt').innerHTML = roomMarkup(t);
   $('#wheelLayer').innerHTML = wheelMarkup(t);
+}
+
+function select(id) {
+  if (!id || id === app.selected) return;
+  app.selected = id;
+  sessions.render(view());
+  sendView();
+}
+
+/* a dismissed note goes at once; it stays hidden if a poll in flight still lists it */
+function dismiss(id) {
+  app.dismissed.add(id);
+  app.records = app.records.map((r) => hideDismissed(r));
+  sessions.render(view());
+  api.ack(id).catch(() => {});
+}
+function hideDismissed(r) {
+  const all = r.alerts || [];
+  const alerts = all.filter((a) => !app.dismissed.has(a.id));
+  return alerts.length === all.length ? r : { ...r, alerts, alertCount: Math.max(0, (r.alertCount || 0) - (all.length - alerts.length)) };
+}
+
+function handleEvent(ev) {
+  const who = ev.project || 'A session';
+  if (ev.type === 'state' && ev.from) {
+    if (ev.to === 'needs_ok') sessions.announce(`${who} needs your OK`);
+    else if (ev.to === 'your_turn' && (ev.from === 'working' || ev.from === 'needs_ok')) sessions.announce(`Your turn in ${who}`);
+  } else if (ev.type === 'ended') {
+    sessions.announce(`${who} ended`);
+  }
 }
 
 /* the one-time notice (spec 8.1); "Got it" hides it even if a poll in flight still lists it */
@@ -42,16 +80,19 @@ $('#noticeOk').addEventListener('click', () => {
 
 function onLive(data) {
   app.offset = data.now - Date.now() / 1000;
+  const first = app.seq === null || data.seq < app.seq;     // a restarted app counts events from zero again
   app.seq = data.seq;
-  app.records = data.records || [];
-  $('#summary').dataset.tone = 'idle';
-  $('#summaryText').textContent = app.records.length ? plural(app.records.length, 'live session') : 'No sessions right now';
+  app.connected = true;
+  app.records = (data.records || []).map(hideDismissed);
+  app.limits = data.limits || [];
+  app.roomIds = pickRoom(app.records);
+  app.furs = assignFurs(app.furs, app.records.filter((r) => app.roomIds.includes(r.id)));
+  const was = app.selected;
+  app.selected = defaultSelection(app.records, app.selected);
+  sessions.render(view());
+  if (!first) for (const ev of data.events || []) handleEvent(ev);
   renderNotice(data.notices || []);
-}
-
-function offline() {
-  $('#summary').dataset.tone = 'offline';
-  $('#summaryText').textContent = location.protocol === 'file:' ? 'Open Mallow with its launcher' : 'Not connected to Mallow';
+  if (app.selected !== was) sendView();
 }
 
 async function poll() {
@@ -60,7 +101,8 @@ async function poll() {
     html.dataset.ready = '1';
   } catch (e) {
     console.error(e);
-    offline();
+    app.connected = false;
+    sessions.render(view());
   }
 }
 async function loop() { await poll(); setTimeout(loop, 1000); }        // one request at a time
@@ -105,6 +147,8 @@ function initTabs(history, settings) {
 }
 
 async function start() {
+  $('#furDefs').innerHTML = furFilterDefs();
+  sessions = new Sessions({ onSelect: select, onDismiss: dismiss });
   const history = new History();
   const settings = new Settings({
     onTheme: (v) => { setPref('theme', v); applyTheme(); },
@@ -120,6 +164,7 @@ async function start() {
   }
   applyTheme();
   setInterval(applyTheme, 20000);
+  setInterval(() => sessions.render({ now: nowSec() }), 1000);         // cache timers
   html.dataset.settled = '1';
   sendView(true);
   loop();
