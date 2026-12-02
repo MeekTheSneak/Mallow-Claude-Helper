@@ -38,7 +38,7 @@ class Launchers(unittest.TestCase):
         for bat in (WIN_BAT, DESK_BAT):
             with tempfile.TemporaryDirectory() as tmp:
                 sysroot = os.environ["SystemRoot"]
-                env = {"SystemRoot": sysroot, "PATH": sysroot + "\System32", "MALLOW_NO_PAUSE": "1",
+                env = {"SystemRoot": sysroot, "PATH": os.path.join(sysroot, "System32"), "MALLOW_NO_PAUSE": "1",
                        "USERPROFILE": tmp, "TEMP": tmp, "TMP": tmp}
                 r = subprocess.run(["cmd", "/c", bat.name], cwd=str(ROOT), env=env, capture_output=True,
                                    text=True, timeout=60, stdin=subprocess.DEVNULL)
