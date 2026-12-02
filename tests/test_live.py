@@ -9,7 +9,7 @@ from unittest import mock
 from helpers import Sandbox, Transcript
 
 from mallow.alerts import AlertBook
-from mallow.transcripts import role_for
+from mallow.transcripts import parse_ts, role_for
 from mallow.live import Watcher
 from mallow.plugin_state import PluginReports
 
@@ -30,6 +30,78 @@ class Live(Sandbox):
 
     def t(self, sid="s1"):
         return Transcript(sid, "/w/app", start=datetime.now(timezone.utc) - timedelta(minutes=2))
+
+    def _clocked(self):
+        clock = [self.now]
+        reports = PluginReports(clock=lambda: clock[0])
+        return clock, reports, Watcher(self.projects, self.alerts, reports, start=self.now - 3600)
+
+    def test_records_carry_when_the_session_was_first_seen(self):
+        t = self.t()
+        first = t.prompt("go")
+        t.tool("Bash", {"command": "make"})
+        t.write(self.projects / "-w" / "s1.jsonl")
+        self.w.scan(self.now)
+        self.assertEqual(self.rec()["firstSeen"], parse_ts(first["timestamp"]).timestamp())
+
+    def test_a_plugin_only_session_is_first_seen_when_first_listed(self):
+        self.reports.accept(report("p1", "working"))
+        self.assertEqual(self.rec("p1")["firstSeen"], self.now)
+        self.assertEqual(self.rec("p1", now=self.now + 100)["firstSeen"], self.now)
+
+    def test_state_changes_are_events_for_the_page_and_the_listeners(self):
+        clock, reports, w = self._clocked()
+        heard = []
+        w.listeners.append(heard.extend)
+        reports.accept(report("s1", "working", cwd="C:\\work\\clip-hunter"))
+        w.scan(clock[0])
+        self.assertEqual([e for e in w.events if e["type"] in ("state", "ended")], [])   # the first scan only records
+        reports.accept(report("s1", "needs_ok", cwd="C:\\work\\clip-hunter", waitReason="Bash wants approval"))
+        w.scan(clock[0])
+        ev = [e for e in w.events if e["type"] == "state"]
+        self.assertEqual([(e["session"], e["from"], e["to"], e["project"], e["waitReason"]) for e in ev],
+                         [("s1", "working", "needs_ok", "clip-hunter", "Bash wants approval")])
+        self.assertEqual(heard, ev)
+        self.assertEqual(w.snapshot(0, clock[0])["events"][-1]["to"], "needs_ok")
+
+    def test_a_session_that_arrives_later_comes_from_nothing(self):
+        clock, reports, w = self._clocked()
+        w.scan(clock[0])
+        reports.accept(report("s9", "working"))
+        w.scan(clock[0])
+        self.assertEqual([(e["session"], e["from"], e["to"]) for e in w.events if e["type"] == "state"],
+                         [("s9", None, "working")])
+
+    def test_a_session_that_ends_is_an_ended_event(self):
+        clock, reports, w = self._clocked()
+        reports.accept(report("s1", "your_turn"))
+        reports.accept(report("s2", "working"))
+        w.scan(clock[0])
+        reports.accept(report("s1", "ended"))
+        w.scan(clock[0])
+        self.assertEqual([(e["session"], e["from"], e["project"]) for e in w.events if e["type"] == "ended"],
+                         [("s1", "your_turn", "app")])
+
+    def test_a_listener_that_fails_is_logged_once_and_scans_go_on(self):
+        clock, reports, w = self._clocked()
+        w.listeners.append(lambda events: 1 / 0)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            for state in ("working", "your_turn", "working"):
+                reports.accept(report("s1", state))
+                w.scan(clock[0])
+        self.assertEqual(err.getvalue().count("state listener"), 1)
+        self.assertEqual(len([e for e in w.events if e["type"] == "state"]), 2)
+
+    def test_first_seen_is_forgotten_six_hours_after_the_session_left(self):
+        clock, reports, w = self._clocked()
+        reports.accept(report("s1", "working"))
+        w.scan(clock[0])
+        self.assertIn("s1", w.first_seen)
+        reports.accept(report("s1", "ended"))
+        clock[0] += 7 * 3600
+        w.scan(clock[0])
+        self.assertNotIn("s1", w.first_seen)
 
     def rec(self, sid="s1", now=None):
         return next((r for r in self.w.records(now or self.now) if r["id"] == sid), None)
@@ -195,19 +267,16 @@ class Live(Sandbox):
         self.assertEqual(len(subs), 1)
         self.assertEqual((subs[0]["role"], subs[0]["label"]), ("explore", "search parse"))
 
-    def test_snapshot_keeps_the_1_0_shape(self):
+    def test_snapshot_is_records_events_and_limits(self):
         t = self.t()
         t.prompt("fix it")
         for _ in range(3):
             t.result(t.tool("Bash", {"command": "cargo build"}), content="error", is_error=True)
         t.write(self.projects / "-w" / "s1.jsonl")
         self.w.scan(self.now)
-        snap = self.w.snapshot(0, None, self.now)
-        for key in ("now", "seq", "focus", "agents", "incidents", "events", "pinned", "sessions", "records", "limits"):
-            self.assertIn(key, snap)
-        self.assertEqual(snap["focus"]["id"], "s1")
-        self.assertEqual(len(snap["incidents"]), 1)
-        self.assertEqual(snap["sessions"][0]["state"], "working")
+        snap = self.w.snapshot(0, self.now)
+        self.assertEqual(sorted(snap), ["events", "limits", "now", "records", "seq"])
+        self.assertEqual([(r["id"], r["state"], r["alertCount"]) for r in snap["records"]], [("s1", "working", 1)])
 
     def test_a_resumed_session_that_ends_again_stays_gone(self):
         clock = [self.now]
@@ -358,12 +427,3 @@ class Live(Sandbox):
             self.w.records(self.now)
         self.assertEqual(err.getvalue().count("skipped a session record"), 1)
         self.assertIn("s1", err.getvalue())
-
-    def test_thread_agents_of_sessions_with_a_shared_prefix_stay_apart(self):
-        for sid in ("session-shared-A", "session-shared-B"):
-            self.reports.accept(report(sid, "working", activity="busy"))
-        threads = [a["id"] for a in self.w.snapshot(0, None, self.now)["agents"] if a["kind"] == "thread"]
-        self.assertEqual(len(threads), 1)                   # one is the focus, the other is its thread
-        self.reports.accept(report("session-shared-C", "working", activity="busy"))
-        threads = [a["id"] for a in self.w.snapshot(0, None, self.now)["agents"] if a["kind"] == "thread"]
-        self.assertEqual(len(set(threads)), 2)

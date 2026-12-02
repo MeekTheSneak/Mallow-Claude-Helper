@@ -32,6 +32,12 @@ def _short_id(text):
     return hashlib.sha1(str(text).encode("utf-8", "replace")).hexdigest()[:10]
 
 
+def _project_name(path):
+    """The last folder of a project path, with either separator ("" for none)."""
+    parts = [p for p in str(path or "").replace("\\", "/").split("/") if p]
+    return parts[-1] if parts else ""
+
+
 class LiveFile:
     """Incrementally reads one transcript file and keeps its live state."""
 
@@ -116,15 +122,26 @@ class Watcher:
         self.ctx_watch = {}          # session id -> alerts.ContextWatch
         self.ended = {}              # session id -> when its plugin said it ended
         self._logged = set()         # (where, error type) already reported once
+        self.first_seen = {}         # session id -> (first seen, last listed): fur order and ties (spec 6.2)
+        self.last_state = {}         # session id -> its state at the last scan
+        self.last_project = {}       # session id -> its project name at the last scan
+        self.primed = False          # the first scan only records states; changes count from the second
+        self.listeners = []          # called after each scan with that scan's state events (the notifier)
 
     # -- events and alerts --
     def emit(self, lf, rec_ts, etype, **data):
         if rec_ts is None or rec_ts.timestamp() < self.start - 2:
             return          # only react to things that happen while Mallow is open
+        self._push(etype, lf.parent_sid or lf.sid, sub=lf.is_sub, **data)
+
+    def _push(self, etype, session, **data):
+        """Append one page event and return it (the caller holds the lock)."""
         self.seq += 1
-        self.events.append({"seq": self.seq, "type": etype, "session": lf.parent_sid or lf.sid, "sub": lf.is_sub, **data})
+        ev = {"seq": self.seq, "type": etype, "session": session, **data}
+        self.events.append(ev)
         if len(self.events) > 200:
             self.events = self.events[-200:]
+        return ev
 
     def _alert(self, lf, rec_ts, kind, hit):
         """Raise an alert from a rule's (title, detail), only for things that happen while Mallow is open."""
@@ -360,7 +377,8 @@ class Watcher:
                 self.ended[sid] = rep["received"]
                 self.alerts.end_session(sid)
                 self.ctx_watch.pop(sid, None)
-        for r in self.records(now):
+        recs = self.records(now)
+        for r in recs:
             if r["at"] < self.start - 2:
                 continue
             if not r["ctxKnown"]:
@@ -369,6 +387,33 @@ class Watcher:
             if hit:
                 self.alerts.add(r["id"], "context", hit[0], hit[1], at=now)
         self.alerts.prune()
+        self._transitions(recs, now)
+
+    def _transitions(self, recs, now):
+        """Each session's state change since the last scan: a page event, and handed to the listeners (spec 6.4)."""
+        current = {r["id"]: r for r in recs}
+        changes = []
+        with self.lock:
+            if self.primed:
+                for sid, r in current.items():
+                    old = self.last_state.get(sid)
+                    if old != r["state"]:
+                        changes.append(self._push("state", sid, **{"from": old, "to": r["state"]},
+                                                  project=_project_name(r["project"]), title=r["title"][:120],
+                                                  waitReason=r.get("waitReason")))
+                for sid, old in self.last_state.items():
+                    if sid not in current:
+                        changes.append(self._push("ended", sid, **{"from": old},
+                                                  project=self.last_project.get(sid, "")))
+            self.last_state = {sid: r["state"] for sid, r in current.items()}
+            self.last_project = {sid: _project_name(r["project"]) for sid, r in current.items()}
+            self.primed = True
+            self.first_seen = {k: v for k, v in self.first_seen.items() if now - v[1] <= LIVE_WINDOW_SECONDS}
+        for listener in list(self.listeners):
+            try:
+                listener(changes)
+            except Exception as e:                       # a listener's problem must not stop the scan
+                self._log_once("state listener", e)
 
     # -- one record per session --
     def records(self, now=None):
@@ -393,6 +438,13 @@ class Watcher:
                 out.pop(sid, None)
             else:
                 out[sid] = self._from_report(rep, out.get(sid), now)
+        with self.lock:                                  # first seen: never later than any earlier sighting
+            for r in out.values():
+                seen = self.first_seen.get(r["id"])
+                start = r.get("firstSeen") or now
+                first = start if seen is None else min(seen[0], start)
+                self.first_seen[r["id"]] = (first, now)
+                r["firstSeen"] = first
         recs = sorted(out.values(), key=lambda r: -r["at"])
         for r in recs:
             mine = self.alerts.for_session(r["id"])
@@ -423,6 +475,7 @@ class Watcher:
             "journal": {"turns": f.journal["turns"], "edits": f.journal["edits"], "commands": f.journal["commands"],
                         "fixes": f.journal["fixes"], "files": len(f.files)},
             "bug": f.bash_failing, "at": f.active_at(),
+            "firstSeen": f.first_ts.timestamp() if f.first_ts else f.active_at(),
         }
 
     @staticmethod
@@ -517,30 +570,11 @@ class Watcher:
         return r
 
     # -- for the page --
-    def snapshot(self, since=0, want=None, now=None):
+    def snapshot(self, since=0, now=None):
+        """What the page polls: every live record, the events after `since`, and the newest plan limits."""
         now = self.clock() if now is None else now
         recs = self.records(now)
-        active = [r for r in recs if r["state"] != "idle"]
-        pool = active or [r for r in recs if now - r["at"] < 3600]
-        focus = max(pool, key=lambda r: r["at"]) if pool else None
-        pinned = next((r for r in recs if r["id"] == want), None) if want else None
-        if pinned:
-            focus = pinned
-        agents = []
-        if focus:
-            agents = [{"kind": "subagent", **a} for a in focus["subagents"]]
-            for other in active:                       # other sessions working at the same time
-                if other is focus or other["state"] != "working":
-                    continue
-                agents.append({"id": _short_id(other["id"]), "kind": "thread", "role": "thread", "type": "thread",
-                               "label": (other["activity"] or {}).get("label") or other["title"][:40]})
         with self.lock:
             events = [e for e in self.events if e["seq"] > since]
             seq = self.seq
-        return {
-            "now": now, "seq": seq, "focus": focus, "agents": agents, "pinned": bool(pinned), "events": events,
-            "incidents": [a for r in recs for a in r["alerts"]],
-            "sessions": [{"id": r["id"], "title": r["title"], "project": r["project"], "status": r["status"],
-                          "state": r["state"], "estimated": r["estimated"], "at": r["at"]} for r in recs[:12]],
-            "records": recs, "limits": self.reports.latest_limits(),
-        }
+        return {"now": now, "seq": seq, "events": events, "records": recs, "limits": self.reports.latest_limits()}

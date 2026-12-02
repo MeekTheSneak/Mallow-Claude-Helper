@@ -65,7 +65,7 @@ class Server(Sandbox):
     def test_live_report_and_settings(self):
         code, js, _ = self.req("GET", "/api/live?since=0")
         self.assertEqual(code, 200)
-        for key in ("focus", "records", "incidents", "notices", "limits"):
+        for key in ("records", "events", "notices", "limits", "now", "seq"):
             self.assertIn(key, js)
         code, js, _ = self.req("GET", "/api/report")
         self.assertEqual(code, 200)

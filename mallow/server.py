@@ -121,8 +121,7 @@ def make_handler(app):
                     since = int((q.get("since") or ["0"])[0])
                 except ValueError:
                     since = 0
-                want = (q.get("focus") or [""])[0][:80] or None
-                snap = app.watcher.snapshot(since, want)
+                snap = app.watcher.snapshot(since)
                 snap["notices"] = migrate.notices()
                 return self._send(200, snap)
             if path == "/api/report":
