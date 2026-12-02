@@ -67,6 +67,15 @@ class TabContract(unittest.TestCase):
         self.assertIn("historyReady", js)
         self.assertIn("showModal", js)
 
+    def test_settings_dom_contract(self):
+        html = (WEB / "index.html").read_text(encoding="utf-8")
+        for needed in ("pluginStatus", "pluginLine", "pluginCopy", "trimsRetry", "about"):
+            self.assertIn(f'id="{needed}"', html)
+        js = (WEB / "js" / "settings.js").read_text(encoding="utf-8")
+        self.assertIn("settingsReady", js)
+        self.assertIn("retryTrims", js)
+        self.assertIn("retry-trims", (WEB / "js" / "api.js").read_text(encoding="utf-8"))
+
     def test_history_page_copy_has_no_removed_words(self):
         html = (WEB / "index.html").read_text(encoding="utf-8")
         for word in ("Thrift", "Wasted", "units", "you paid", "—"):

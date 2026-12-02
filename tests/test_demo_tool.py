@@ -137,6 +137,14 @@ class TabScenarios(Sandbox):
         self.assertFalse((self.home / ".mallow" / "limits.jsonl").exists())
         self.assertFalse((self.home / ".mallow" / "plugin.json").exists())
 
+    def test_bad_settings_flag_writes_an_unreadable_file(self):
+        D.prepare_home(self.home, "history", NOW, bad_settings=True)
+        raw = (self.home / ".claude" / "settings.json").read_text(encoding="utf-8")
+        with self.assertRaises(ValueError):
+            json.loads(raw)
+        D.prepare_home(self.home / "other", "empty", NOW)
+        self.assertFalse((self.home / "other" / ".claude" / "settings.json").exists())
+
     def test_real_scenario_requires_root(self):
         r = subprocess.run([sys.executable, str(ROOT / "tools" / "demo.py"), "real"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 2)

@@ -446,9 +446,12 @@ def wait_for_ping(port, seconds):
     raise RuntimeError(f"Mallow did not start on port {port}")
 
 
-def prepare_home(home, scenario, now):
-    """Everything a scenario puts in the temporary home before Mallow starts ("empty" and "real" fake no sessions)."""
+def prepare_home(home, scenario, now, bad_settings=False):
+    """Everything a scenario puts in the temporary home before Mallow starts ("empty" and "real" fake no sessions).
+    bad_settings writes an unreadable Claude Code settings file, so Settings shows the trims retry."""
     (home / ".claude" / "projects").mkdir(parents=True, exist_ok=True)
+    if bad_settings:
+        (home / ".claude" / "settings.json").write_text("{bad", encoding="utf-8")
     alerts = scenario_alerts(scenario, now)
     if alerts:
         (home / ".mallow").mkdir(exist_ok=True)
@@ -464,8 +467,9 @@ def prepare_home(home, scenario, now):
 class Demo:
     """One scenario: a temporary home, Mallow on a free port, and the plugin reports repeated every 10 s."""
 
-    def __init__(self, scenario, root=None):
+    def __init__(self, scenario, root=None, bad_settings=False):
         self.scenario = scenario
+        self.bad_settings = bad_settings
         self.root = Path(root).resolve() if root else None      # "real": the owner's transcripts folder, read only
         self.home = Path(tempfile.mkdtemp(prefix="mallow-demo-"))
         self.port = free_port()
@@ -479,7 +483,7 @@ class Demo:
         if self.home.resolve() == Path.home().resolve():
             raise RuntimeError("refusing to run Mallow on the real home folder")
         now = time.time()
-        prepare_home(self.home, self.scenario, now)
+        prepare_home(self.home, self.scenario, now, self.bad_settings)
         env = {**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home)}
         env.pop("CLAUDE_CONFIG_DIR", None)
         self.log = open(self.home / "demo.log", "w", encoding="utf-8")
@@ -613,6 +617,7 @@ def main(argv=None):
     ap.add_argument("scenario", nargs="?", default="three", choices=sorted(SCENARIOS) + TAB_SCENARIOS + ["real"])
     ap.add_argument("--root", type=Path, default=None,
                     help="real: the transcripts folder to read (read only; HOME is a temporary folder)")
+    ap.add_argument("--bad-settings", action="store_true", help="write an unreadable Claude Code settings file (shows the trims retry)")
     ap.add_argument("--tabs", action="store_true", help="with --check: also the History and Settings tabs")
     ap.add_argument("--open", action="store_true", help="open the page in your browser")
     ap.add_argument("--seconds", type=float, default=0, help="stop after this many seconds")
@@ -629,7 +634,7 @@ def main(argv=None):
         ap.error(f"--root {args.root} is not a folder")
     if args.check:
         return run_check(args)
-    with Demo(args.scenario, args.root if args.scenario == "real" else None) as d:
+    with Demo(args.scenario, args.root if args.scenario == "real" else None, args.bad_settings) as d:
         print(f"Mallow demo '{args.scenario}' at {d.url} (temporary home {d.home}). Ctrl+C stops it.", flush=True)
         if args.open:
             webbrowser.open(d.url)
